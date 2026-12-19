@@ -74,11 +74,11 @@ while true; do
     # Isolate first workflow run object if total_count > 0
     TOTAL_COUNT="$(extract_json_number "${RESP}" "total_count" || true)"
     if [[ -n "${TOTAL_COUNT}" && "${TOTAL_COUNT}" -gt 0 ]]; then
-      FIRST_RUN="$(printf '%s' "${RESP}" | tr '\n' ' ' | sed -E 's/.*"workflow_runs"[[:space:]]*:[[:space:]]*\[//')"
-      RUN_ID="$(extract_json_number "${FIRST_RUN}" "id" || true)"
+      FIRST_RUN="$(printf '%s' "${RESP}" | tr '\n' ' ' | sed -E 's/.*"workflow_runs"[[:space:]]*:[[:space:]]*\[\s*\{//')"
+      RUN_ID="$(printf '%s' "${FIRST_RUN}" | grep -oE '"id"[[:space:]]*:[[:space:]]*[0-9]+' | head -n1 | grep -oE '[0-9]+' || true)"
       STATUS="$(extract_json_field "${FIRST_RUN}" "status" || true)"
       CONCLUSION="$(extract_json_field "${FIRST_RUN}" "conclusion" || true)"
-      RUN_URL="$(extract_json_field "${FIRST_RUN}" "html_url" || true)"
+      RUN_URL="$(printf '%s' "${FIRST_RUN}" | grep -oE '"html_url"[[:space:]]*:[[:space:]]*"https://github\.com/[^"]+/actions/runs/[0-9]+"' | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
 
       echo "[${ELAPSED}s] run_id=${RUN_ID:-?} status=${STATUS:-unknown} conclusion=${CONCLUSION:-pending}"
 
