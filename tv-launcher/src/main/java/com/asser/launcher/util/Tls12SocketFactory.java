@@ -21,6 +21,10 @@ public final class Tls12SocketFactory extends SSLSocketFactory {
     private static final String[] PROTOCOLS_TLS12 = {"TLSv1.2", "TLSv1.1", "TLSv1"};
     private final SSLSocketFactory delegate;
 
+    static {
+        NetUtil.preferIpv4();
+    }
+
     public Tls12SocketFactory() throws Exception {
         SSLContext context = SSLContext.getInstance("TLSv1.2");
         context.init(null, null, null);
@@ -28,6 +32,7 @@ public final class Tls12SocketFactory extends SSLSocketFactory {
     }
 
     public static void applyIfNeeded(HttpsURLConnection conn) {
+        NetUtil.preferIpv4();
         if (conn == null) {
             return;
         }

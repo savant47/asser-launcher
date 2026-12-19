@@ -12,6 +12,17 @@ public final class NetUtil {
     private NetUtil() {
     }
 
+    /**
+     * Forces IPv4-first DNS/socket selection on KitKat (API 19) to avoid ENETUNREACH on unreachable IPv6 addresses.
+     */
+    public static void preferIpv4() {
+        try {
+            System.setProperty("java.net.preferIPv4Stack", "true");
+            System.setProperty("java.net.preferIPv6Addresses", "false");
+        } catch (Exception ignored) {
+        }
+    }
+
     public static String getLocalIpv4() {
         String fallback = null;
         try {

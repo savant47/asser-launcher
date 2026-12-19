@@ -370,45 +370,68 @@ public final class Dialogs {
         b.show();
     }
 
-    public static void showInputsSettingsDialog(final Context ctx) {
+    public static void showInputsSettingsDialog(final Context ctx, final OnStateChanged onChanged) {
+        InputsHelper.Result probe = InputsHelper.tryOpenTvInputs(ctx);
+        if (probe.launched) {
+            Toast.makeText(ctx, probe.detail, Toast.LENGTH_SHORT).show();
+            return;
+        }
         String[] items = {
-                "تبديل المدخل / HDMI / AV (Source)",
                 "إعدادات النظام (Settings)",
                 "إعدادات الشبكة / Wi-Fi",
-                "إعدادات العرض والشاشة",
-                "إعدادات الصوت",
-                "مدير التطبيقات",
-                "إعدادات التطبيق الافتراضي (Home)",
-                "حجب وتجميد اللانشر الأصلي (اختياري)"
+                "إدارة التطبيقات (حذف/تعطيل)",
+                "تجميد اللانشر الأصلي (اختياري)"
         };
         new AlertDialog.Builder(ctx)
                 .setTitle("مداخل / إعدادات التلفاز")
+                .setMessage("تبديل مداخل HDMI / AV / ATV يتم عبر زر SOURCE الفعلي في ريموت JAC مباشرةً (لا توجد واجهة مداخل برمجية في نظام CVTE_MSD338).")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
-                            InputsHelper.Result r = InputsHelper.tryOpenTvInputs(ctx);
-                            Toast.makeText(ctx, r.detail, r.launched ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
-                            if (!r.launched) {
-                                InputsHelper.openSettingsSafe(ctx, Settings.ACTION_DISPLAY_SETTINGS);
+                            if (!InputsHelper.openSettingsSafe(ctx, Settings.ACTION_SETTINGS)) {
+                                Toast.makeText(ctx, "تعذر فتح إعدادات النظام.", Toast.LENGTH_SHORT).show();
                             }
-                            return;
-                        }
-                        if (which == 7) {
+                        } else if (which == 1) {
+                            if (!InputsHelper.openSettingsSafe(ctx, Settings.ACTION_WIFI_SETTINGS)) {
+                                Toast.makeText(ctx, "تعذر فتح إعدادات Wi-Fi.", Toast.LENGTH_SHORT).show();
+                            }
+                        } else if (which == 2) {
+                            AppManagerDialog.show(ctx, onChanged);
+                        } else if (which == 3) {
                             showStockFreezeDialog(ctx);
-                            return;
                         }
-                        String action = Settings.ACTION_SETTINGS;
-                        if (which == 2) action = Settings.ACTION_WIFI_SETTINGS;
-                        else if (which == 3) action = Settings.ACTION_DISPLAY_SETTINGS;
-                        else if (which == 4) action = Settings.ACTION_SOUND_SETTINGS;
-                        else if (which == 5) action = Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS;
-                        else if (which == 6) {
-                            action = Build.VERSION.SDK_INT >= 21 ? Settings.ACTION_HOME_SETTINGS : Settings.ACTION_SETTINGS;
-                        }
-                        if (!InputsHelper.openSettingsSafe(ctx, action)) {
-                            Toast.makeText(ctx, "تعذر فتح هذه الشاشة على النظام.", Toast.LENGTH_SHORT).show();
-                        }
+                    }
+                })
+                .setNegativeButton("إغلاق", null)
+                .show();
+    }
+
+    public static void showClockLayerPicker(final Context ctx, final OnStateChanged onChanged) {
+        final Prefs prefs = Prefs.get(ctx);
+        final int[] types = {
+                FloatingClockService.TYPE_AUTO,
+                FloatingClockService.TYPE_ALERT,
+                FloatingClockService.TYPE_PHONE_WIN,
+                FloatingClockService.TYPE_OVERLAY
+        };
+        String[] labels = new String[types.length];
+        int current = prefs.getClockWindowType();
+        for (int i = 0; i < types.length; i++) {
+            labels[i] = FloatingClockService.formatTypeName(types[i]) + (types[i] == current ? "  ✓" : "");
+        }
+        new AlertDialog.Builder(ctx)
+                .setTitle("اختبار / تبديل نوع طبقة الساعة")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        int chosen = types[which];
+                        prefs.setClockWindowType(chosen);
+                        prefs.setClockEnabled(true);
+                        FloatingClockService.reassert(ctx);
+                        DiagnosticLogger.log("CLOCK", "User switched preferred window type -> " + chosen);
+                        Toast.makeText(ctx, "تم التبديل إلى: " + FloatingClockService.formatTypeName(chosen), Toast.LENGTH_LONG).show();
+                        onChanged.onChanged();
                     }
                 })
                 .setNegativeButton("إغلاق", null)
@@ -436,10 +459,13 @@ public final class Dialogs {
                 : prefs.getEmail() + " [#" + prefs.getTokenPrefix() + "]";
         String clockState = !prefs.isClockEnabled()
                 ? "متوقفة"
-                : (FloatingClockService.isOverlayActive() ? "مفعلة ✓" : "محجوبة! (" + FloatingClockService.getLastStatus() + ")");
+                : (FloatingClockService.isOverlayActive()
+                        ? "مفعلة ✓ (type=" + FloatingClockService.getActiveWindowType() + ")"
+                        : "محجوبة! (" + FloatingClockService.getLastStatus() + ")");
         String[] items = {
                 "بريد الربط (LAN Token): " + emailLabel,
                 "الساعة العائمة أعلى اليمين: " + clockState,
+                "اختبار/تبديل نوع طبقة الساعة (" + FloatingClockService.formatTypeName(prefs.getClockWindowType()) + ")",
                 "صيغة الساعة: " + (prefs.isClock24h() ? "24 ساعة" : "12 ساعة"),
                 "مؤشر الماوس العائم: " + (FloatingCursorService.isActive() ? "ظاهر" : "مخفي"),
                 "استقبال ريموت الهاتف (LAN): " + (prefs.isLanEnabled() ? "مفعل (" + NetUtil.getLocalIpv4() + ":47992)" : "متوقف"),
@@ -473,23 +499,25 @@ public final class Dialogs {
                             FloatingClockService.startOrStop(ctx, next);
                             onChanged.onChanged();
                         } else if (which == 2) {
+                            showClockLayerPicker(ctx, onChanged);
+                        } else if (which == 3) {
                             prefs.setClock24h(!prefs.isClock24h());
                             Intent refresh = new Intent(FloatingClockService.ACTION_REFRESH);
                             refresh.setPackage(ctx.getPackageName());
                             ctx.sendBroadcast(refresh);
                             onChanged.onChanged();
-                        } else if (which == 3) {
+                        } else if (which == 4) {
                             FloatingCursorService.setEnabled(ctx, !FloatingCursorService.isActive());
                             onChanged.onChanged();
-                        } else if (which == 4) {
+                        } else if (which == 5) {
                             boolean next = !prefs.isLanEnabled();
                             prefs.setLanEnabled(next);
                             LanReceiverService.startOrStop(ctx, next);
                             onChanged.onChanged();
-                        } else if (which == 5) {
+                        } else if (which == 6) {
                             prefs.setDarkTheme(!prefs.isDarkTheme());
                             onChanged.onChanged();
-                        } else if (which == 6) {
+                        } else if (which == 7) {
                             try {
                                 Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
                                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -497,19 +525,19 @@ public final class Dialogs {
                             } catch (Exception e) {
                                 Toast.makeText(ctx, "تعذر فتح إعدادات إمكانية الوصول.", Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 7) {
-                            AppManagerDialog.show(ctx, onChanged);
                         } else if (which == 8) {
-                            showStockFreezeDialog(ctx);
+                            AppManagerDialog.show(ctx, onChanged);
                         } else if (which == 9) {
-                            showEssentialBootstrapPrompt(ctx, store, false);
+                            showStockFreezeDialog(ctx);
                         } else if (which == 10) {
-                            checkForUpdate(ctx, store);
+                            showEssentialBootstrapPrompt(ctx, store, false);
                         } else if (which == 11) {
+                            checkForUpdate(ctx, store);
+                        } else if (which == 12) {
                             prefs.clearHidden();
                             Toast.makeText(ctx, "تم إظهار جميع التطبيقات.", Toast.LENGTH_SHORT).show();
                             onChanged.onChanged();
-                        } else if (which == 12) {
+                        } else if (which == 13) {
                             showLogDialog(ctx);
                         }
                     }

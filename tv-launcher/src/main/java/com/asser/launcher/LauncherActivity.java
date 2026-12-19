@@ -71,6 +71,7 @@ public final class LauncherActivity extends Activity {
     private LinearLayout rootLayout;
     private LinearLayout topBar;
     private TextView titleTv;
+    private TextView headerClockTv;
     private TextView ramTv;
     private TextView ipTv;
     private View statusDot;
@@ -79,18 +80,21 @@ public final class LauncherActivity extends Activity {
     private Button btnClean;
     private Button btnInputs;
     private Button btnSettings;
+    private Button[] topBarBtns;
 
     private BroadcastReceiver lanStatusReceiver;
     private BroadcastReceiver pkgReceiver;
     private BroadcastReceiver remoteKeyReceiver;
     private BroadcastReceiver clockErrorReceiver;
     private BroadcastReceiver authErrorReceiver;
+    private BroadcastReceiver clockTickReceiver;
     private boolean clockPromptShownThisSession = false;
     private static final int NUM_COLUMNS = 5;
     private static final long UPDATE_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        NetUtil.preferIpv4();
         super.onCreate(savedInstanceState);
         prefs = Prefs.get(this);
         iconCache = new IconCache(this);
@@ -98,6 +102,7 @@ public final class LauncherActivity extends Activity {
 
         buildUi();
         applyTheme();
+        updateHeaderClock();
         registerReceivers();
 
         if (prefs.isClockEnabled()) {
@@ -167,11 +172,11 @@ public final class LauncherActivity extends Activity {
         rootLayout.setOrientation(LinearLayout.VERTICAL);
         rootLayout.setPadding(pad, pad, pad, pad);
 
-        // Top Bar
+        // Top Header Row 1: Title, Connection Dot, RAM, IP, and always-visible in-launcher Clock + Day + Date
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(gap, gap, gap, Math.round(12f * d));
+        topBar.setPadding(gap, gap / 2, gap, gap / 2);
 
         titleTv = new TextView(this);
         titleTv.setText("Asser Launcher");
@@ -197,9 +202,28 @@ public final class LauncherActivity extends Activity {
         ipTv.setPadding(gap, 0, gap, 0);
         topBar.addView(ipTv);
 
-        // Flexible spacer
+        // Flexible spacer pushes in-launcher clock cleanly to the opposite corner
         View spacer = new View(this);
         topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // In-launcher always-visible fallback clock + Arabic day + date
+        headerClockTv = new TextView(this);
+        headerClockTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        headerClockTv.setTypeface(Typeface.DEFAULT_BOLD);
+        headerClockTv.setPadding(gap, 0, gap, 0);
+        headerClockTv.setSingleLine(true);
+        topBar.addView(headerClockTv);
+
+        rootLayout.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        // Top Header Row 2: Dedicated action bar so all 4 buttons have room on 1280x720
+        LinearLayout actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        actionBar.setGravity(Gravity.CENTER_VERTICAL);
+        actionBar.setPadding(gap / 2, gap / 2, gap / 2, gap);
 
         btnStore = makeTopButton("المتجر الخفيف", gap);
         btnClean = makeTopButton("تنظيف الرام", gap);
@@ -224,7 +248,14 @@ public final class LauncherActivity extends Activity {
             @Override
             public void onClick(View v) {
                 DiagnosticLogger.log("CLICK", "Inputs/Settings");
-                Dialogs.showInputsSettingsDialog(LauncherActivity.this);
+                Dialogs.showInputsSettingsDialog(LauncherActivity.this, new Dialogs.OnStateChanged() {
+                    @Override
+                    public void onChanged() {
+                        applyTheme();
+                        updateStatusBar();
+                        loadAppsAsync();
+                    }
+                });
             }
         });
         btnSettings.setOnClickListener(new View.OnClickListener() {
@@ -235,6 +266,7 @@ public final class LauncherActivity extends Activity {
                     @Override
                     public void onChanged() {
                         applyTheme();
+                        updateHeaderClock();
                         updateStatusBar();
                         loadAppsAsync();
                     }
@@ -242,18 +274,25 @@ public final class LauncherActivity extends Activity {
             }
         });
 
-        topBar.addView(btnStore);
-        topBar.addView(btnClean);
-        topBar.addView(btnInputs);
-        topBar.addView(btnSettings);
+        btnStore.setId(View.generateViewId());
+        btnClean.setId(View.generateViewId());
+        btnInputs.setId(View.generateViewId());
+        btnSettings.setId(View.generateViewId());
+        topBarBtns = new Button[]{btnStore, btnClean, btnInputs, btnSettings};
 
-        rootLayout.addView(topBar, new LinearLayout.LayoutParams(
+        actionBar.addView(btnStore);
+        actionBar.addView(btnClean);
+        actionBar.addView(btnInputs);
+        actionBar.addView(btnSettings);
+
+        rootLayout.addView(actionBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        // Virtualized App GridView with deterministic RTL D-pad horizontal navigation for KitKat 4.4.4
+        // Virtualized App GridView — horizontal D-pad handled deterministically in dispatchKeyEvent()
         gridView = new GridView(this);
+        gridView.setId(View.generateViewId());
         gridView.setNumColumns(NUM_COLUMNS);
         gridView.setHorizontalSpacing(Math.round(12f * d));
         gridView.setVerticalSpacing(Math.round(12f * d));
@@ -262,15 +301,6 @@ public final class LauncherActivity extends Activity {
         gridView.setSelector(android.R.color.transparent);
         gridView.setCacheColorHint(Color.TRANSPARENT);
         gridView.setFocusable(true);
-        gridView.setOnKeyListener(new View.OnKeyListener() {
-            @Override
-            public boolean onKey(View v, int keyCode, KeyEvent event) {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) {
-                    return false;
-                }
-                return handleGridDpad(keyCode);
-            }
-        });
 
         adapter = new AppGridAdapter(this, iconCache);
         gridView.setAdapter(adapter);
@@ -333,6 +363,7 @@ public final class LauncherActivity extends Activity {
 
         rootLayout.setBackgroundColor(bg);
         titleTv.setTextColor(fg);
+        headerClockTv.setTextColor(dark ? Color.parseColor("#38BDF8") : Color.parseColor("#0284C7"));
         ramTv.setTextColor(sub);
         ipTv.setTextColor(sub);
 
@@ -344,9 +375,17 @@ public final class LauncherActivity extends Activity {
         adapter.setDarkTheme(dark);
     }
 
+    private void updateHeaderClock() {
+        if (headerClockTv == null) {
+            return;
+        }
+        headerClockTv.setText(FloatingClockService.formatClockTime(prefs.isClock24h())
+                + "  •  " + FloatingClockService.formatArabicDayAndDate());
+    }
+
     private boolean isLayoutRtl() {
         if (Build.VERSION.SDK_INT >= 17) {
-            if (gridView != null && gridView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
+            if (rootLayout != null && rootLayout.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
                 return true;
             }
             return TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == View.LAYOUT_DIRECTION_RTL;
@@ -354,25 +393,101 @@ public final class LauncherActivity extends Activity {
         return false;
     }
 
-    private boolean handleGridDpad(int keyCode) {
-        int count = adapter.getCount();
-        if (count <= 0) {
+    /** Detects actual rendered horizontal direction from real GridView child X coordinates (immune to KitKat quirks). */
+    private boolean isGridVisuallyRtl() {
+        if (gridView != null && gridView.getChildCount() >= 2) {
+            View c0 = gridView.getChildAt(0);
+            View c1 = gridView.getChildAt(1);
+            if (c0 != null && c1 != null && Math.abs(c0.getTop() - c1.getTop()) < 20) {
+                return c0.getLeft() > c1.getLeft();
+            }
+        }
+        return isLayoutRtl();
+    }
+
+    private boolean isTopBarVisuallyRtl() {
+        if (topBarBtns != null && topBarBtns.length >= 2) {
+            int l0 = topBarBtns[0].getLeft();
+            int l1 = topBarBtns[1].getLeft();
+            if (l0 != l1) {
+                return l0 > l1;
+            }
+        }
+        return isLayoutRtl();
+    }
+
+    private int focusedTopBarIndex() {
+        View f = getCurrentFocus();
+        if (f == null || topBarBtns == null) {
+            return -1;
+        }
+        for (int i = 0; i < topBarBtns.length; i++) {
+            if (topBarBtns[i] == f) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && handleNavKey(event.getKeyCode())) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private boolean handleNavKey(int keyCode) {
+        if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT
+                && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT
+                && keyCode != KeyEvent.KEYCODE_DPAD_UP
+                && keyCode != KeyEvent.KEYCODE_DPAD_DOWN) {
             return false;
         }
-        int pos = gridView.getSelectedItemPosition();
-        if (pos == AdapterView.INVALID_POSITION) {
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                gridView.setSelection(0);
+
+        // 1) Focus is on top bar: navigate freely across ALL 4 buttons without stalling
+        int topIdx = focusedTopBarIndex();
+        if (topIdx >= 0) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                boolean rtl = isTopBarVisuallyRtl();
+                int delta = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) ? (rtl ? 1 : -1) : (rtl ? -1 : 1);
+                int next = Math.max(0, Math.min(topBarBtns.length - 1, topIdx + delta));
+                if (next != topIdx) {
+                    topBarBtns[next].requestFocus();
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (adapter.getCount() > 0) {
+                    int target = Math.min(topIdx, adapter.getCount() - 1);
+                    gridView.requestFocus();
+                    gridView.setSelection(target);
+                }
+                return true;
+            }
+            return true;
+        }
+
+        // 2) Focus is on apps grid (or no focus yet): deterministic visual horizontal movement
+        int count = adapter.getCount();
+        if (count <= 0) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && topBarBtns != null && topBarBtns.length > 0) {
+                topBarBtns[0].requestFocus();
                 return true;
             }
             return false;
         }
 
+        int pos = gridView.getSelectedItemPosition();
+        if (pos == AdapterView.INVALID_POSITION || !gridView.hasFocus()) {
+            gridView.requestFocus();
+            gridView.setSelection(pos == AdapterView.INVALID_POSITION ? 0 : pos);
+            return true;
+        }
+
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            // In RTL GridView, column 0 is rendered on the visual RIGHT:
-            // visual LEFT advances index (+1), visual RIGHT steps back (-1).
-            boolean rtl = isLayoutRtl();
+            boolean rtl = isGridVisuallyRtl();
+            // Right ALWAYS moves visually RIGHT; Left ALWAYS moves visually LEFT.
             int delta = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) ? (rtl ? 1 : -1) : (rtl ? -1 : 1);
             int rowStart = (pos / NUM_COLUMNS) * NUM_COLUMNS;
             int rowEnd = Math.min(count - 1, rowStart + NUM_COLUMNS - 1);
@@ -389,7 +504,8 @@ public final class LauncherActivity extends Activity {
         }
 
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP && pos < NUM_COLUMNS) {
-            btnStore.requestFocus();
+            int topTarget = Math.min(pos, topBarBtns.length - 1);
+            topBarBtns[topTarget].requestFocus();
             return true;
         }
 
@@ -440,7 +556,7 @@ public final class LauncherActivity extends Activity {
                 if (kc == KeyEvent.KEYCODE_UNKNOWN) {
                     return;
                 }
-                if (gridView.hasFocus() && handleGridDpad(kc)) {
+                if (handleNavKey(kc)) {
                     return;
                 }
                 long now = SystemClock.uptimeMillis();
@@ -489,6 +605,23 @@ public final class LauncherActivity extends Activity {
             registerReceiver(authErrorReceiver, af, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(authErrorReceiver, af);
+        }
+
+        clockTickReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                updateHeaderClock();
+            }
+        };
+        IntentFilter tf = new IntentFilter();
+        tf.addAction(Intent.ACTION_TIME_TICK);
+        tf.addAction(Intent.ACTION_TIME_CHANGED);
+        tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        tf.addAction(FloatingClockService.ACTION_REFRESH);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(clockTickReceiver, tf, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(clockTickReceiver, tf);
         }
     }
 
@@ -658,7 +791,11 @@ public final class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         RemoteKeyDispatcher.setForegroundActivity(this);
+        updateHeaderClock();
         updateStatusBar();
+        if (prefs.isClockEnabled()) {
+            FloatingClockService.reassert(this);
+        }
         runCleanerAsync(false);
     }
 
@@ -702,6 +839,12 @@ public final class LauncherActivity extends Activity {
         if (authErrorReceiver != null) {
             try {
                 unregisterReceiver(authErrorReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (clockTickReceiver != null) {
+            try {
+                unregisterReceiver(clockTickReceiver);
             } catch (Exception ignored) {
             }
         }

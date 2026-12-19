@@ -18,6 +18,8 @@ public final class Prefs {
     private static final String KEY_TOKEN = "account_token";
     private static final String KEY_CLOCK_ENABLED = "clock_enabled";
     private static final String KEY_CLOCK_24H = "clock_24h";
+    private static final String KEY_CLOCK_WINDOW_TYPE = "clock_window_type";
+    private static final String KEY_SAVED_MUSIC_VOL = "saved_music_vol";
     private static final String KEY_LAN_ENABLED = "lan_enabled";
     private static final String KEY_DARK_THEME = "dark_theme";
     private static final String KEY_DEVICE_NAME = "device_name";
@@ -31,6 +33,8 @@ public final class Prefs {
     private volatile String token;
     private volatile boolean clockEnabled;
     private volatile boolean clock24h;
+    private volatile int clockWindowType;
+    private volatile int savedMusicVolume;
     private volatile boolean lanEnabled;
     private volatile boolean darkTheme;
     private volatile String deviceName;
@@ -58,6 +62,8 @@ public final class Prefs {
         token = sp.getString(KEY_TOKEN, "");
         clockEnabled = sp.getBoolean(KEY_CLOCK_ENABLED, true);
         clock24h = sp.getBoolean(KEY_CLOCK_24H, false);
+        clockWindowType = sp.getInt(KEY_CLOCK_WINDOW_TYPE, 0);
+        savedMusicVolume = sp.getInt(KEY_SAVED_MUSIC_VOL, -1);
         lanEnabled = sp.getBoolean(KEY_LAN_ENABLED, true);
         darkTheme = sp.getBoolean(KEY_DARK_THEME, true);
         String defaultName = Build.MODEL != null && !Build.MODEL.isEmpty() ? Build.MODEL : "Asser TV";
@@ -117,6 +123,25 @@ public final class Prefs {
     public void setClock24h(boolean use24h) {
         clock24h = use24h;
         sp.edit().putBoolean(KEY_CLOCK_24H, use24h).apply();
+    }
+
+    /** 0 = auto cascade (2003 -> 2002 -> 2006), or explicit 2003 / 2002 / 2006. */
+    public int getClockWindowType() {
+        return clockWindowType;
+    }
+
+    public void setClockWindowType(int type) {
+        clockWindowType = type;
+        sp.edit().putInt(KEY_CLOCK_WINDOW_TYPE, type).apply();
+    }
+
+    public int getSavedMusicVolume() {
+        return savedMusicVolume;
+    }
+
+    public void setSavedMusicVolume(int vol) {
+        savedMusicVolume = vol;
+        sp.edit().putInt(KEY_SAVED_MUSIC_VOL, vol).apply();
     }
 
     public boolean isLanEnabled() {

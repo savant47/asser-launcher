@@ -1,12 +1,14 @@
 package com.asser.launcher.store;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
 import com.asser.launcher.BuildConfig;
 import com.asser.launcher.util.DiagnosticLogger;
 import com.asser.launcher.util.InstallerHelper;
+import com.asser.launcher.util.NetUtil;
 import com.asser.launcher.util.Tls12SocketFactory;
 
 import org.json.JSONArray;
@@ -35,8 +37,13 @@ public final class GitHubAppStore {
     public static final String RELEASES_API_URL = "https://api.github.com/repos/savant47/asser-launcher/releases/latest";
     public static final String TV_LATEST_APK_URL = "https://github.com/savant47/asser-launcher/releases/latest/download/AsserLauncher-TV-latest.apk";
 
-    private static final int TIMEOUT_MS = 15000;
+    private static final int CONNECT_TIMEOUT_MS = Build.VERSION.SDK_INT < 22 ? 7000 : 12000;
+    private static final int READ_TIMEOUT_MS = Build.VERSION.SDK_INT < 22 ? 10000 : 15000;
     private static final int MAX_REDIRECTS = 5;
+
+    static {
+        NetUtil.preferIpv4();
+    }
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -90,10 +97,11 @@ public final class GitHubAppStore {
                     });
                 } catch (final Exception e) {
                     DiagnosticLogger.log("STORE", "Catalog fetch failed: " + e.getMessage());
+                    final String friendly = formatNetworkError(e, "فشل تحميل قائمة المتجر: ");
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            cb.onError("فشل تحميل قائمة المتجر: " + e.getMessage());
+                            cb.onError(friendly);
                         }
                     });
                 }
@@ -187,7 +195,7 @@ public final class GitHubAppStore {
                     });
                 } catch (Exception e) {
                     DiagnosticLogger.log("STORE", "Download failed " + app.name + ": " + e.getMessage());
-                    postError(cb, "فشل التحميل: " + e.getMessage());
+                    postError(cb, formatNetworkError(e, "فشل التحميل: "));
                 } finally {
                     closeQuietly(in);
                     closeQuietly(out);
@@ -241,10 +249,11 @@ public final class GitHubAppStore {
                     }
                 } catch (final Exception e) {
                     DiagnosticLogger.log("UPDATE", "Self-update check failed: " + e.getMessage());
+                    final String friendly = formatNetworkError(e, "تعذر فحص التحديث: ");
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            cb.onError("تعذر فحص التحديث: " + e.getMessage());
+                            cb.onError(friendly);
                         }
                     });
                 }
@@ -308,7 +317,24 @@ public final class GitHubAppStore {
         }
     }
 
+    private static String formatNetworkError(Throwable e, String prefix) {
+        String msg = e != null && e.getMessage() != null ? e.getMessage() : String.valueOf(e);
+        String lower = msg.toLowerCase(java.util.Locale.US);
+        boolean isTls = e instanceof javax.net.ssl.SSLException
+                || lower.contains("sslv3")
+                || lower.contains("handshake")
+                || lower.contains("ssl")
+                || lower.contains("tls");
+        boolean isNet = lower.contains("enetunreach") || lower.contains("2606:") || lower.contains("timeout");
+        if (isTls || (Build.VERSION.SDK_INT < 22 && isNet)) {
+            return "تعذر الاتصال الآمن بـ GitHub من Android 4.4.4 (رفض مصافحة TLS أو IPv6). "
+                    + "استخدم تطبيق Asser Remote على الهاتف لتحديث/تثبيت أي APK مباشرةً عبر الشبكة المحلية (POST /push-apk).";
+        }
+        return prefix + msg;
+    }
+
     private static HttpURLConnection openFollowingRedirects(String startUrl) throws Exception {
+        NetUtil.preferIpv4();
         String current = startUrl;
         for (int i = 0; i <= MAX_REDIRECTS; i++) {
             URL url = new URL(current);
@@ -317,8 +343,8 @@ public final class GitHubAppStore {
                 Tls12SocketFactory.applyIfNeeded((HttpsURLConnection) conn);
             }
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(TIMEOUT_MS);
-            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestProperty("User-Agent", "AsserLauncher-TV/" + BuildConfig.VERSION_NAME);
             int code = conn.getResponseCode();
             if (code == HttpURLConnection.HTTP_MOVED_PERM

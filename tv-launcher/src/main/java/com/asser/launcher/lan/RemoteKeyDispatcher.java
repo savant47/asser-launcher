@@ -13,6 +13,7 @@ import android.view.KeyEvent;
 
 import com.asser.launcher.LauncherActivity;
 import com.asser.launcher.util.DiagnosticLogger;
+import com.asser.launcher.util.Prefs;
 
 import java.lang.ref.WeakReference;
 import java.util.Locale;
@@ -103,14 +104,25 @@ public final class RemoteKeyDispatcher {
         }
         if ("mute".equals(key)) {
             if (am != null) {
+                int oldVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int maxVol = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                int newVol;
                 if (Build.VERSION.SDK_INT >= 23) {
                     am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI);
+                    newVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                 } else {
-                    //noinspection deprecation
-                    am.setStreamMute(AudioManager.STREAM_MUSIC, true);
+                    Prefs prefs = Prefs.get(ctx);
+                    if (oldVol > 0) {
+                        prefs.setSavedMusicVolume(oldVol);
+                        newVol = 0;
+                    } else {
+                        int saved = prefs.getSavedMusicVolume();
+                        newVol = (saved > 0 && saved <= maxVol) ? saved : Math.max(1, maxVol / 2);
+                    }
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, AudioManager.FLAG_SHOW_UI);
                 }
-                DiagnosticLogger.log("DPAD", "mute -> audio_manager");
-                return new DispatchResult(true, "audio_manager", "", a11yUp);
+                DiagnosticLogger.log("DPAD", "mute " + oldVol + "->" + newVol + " (max=" + maxVol + ") ok=true");
+                return new DispatchResult(true, "audio_manager_mute(" + oldVol + "->" + newVol + ")", "", a11yUp);
             }
             return new DispatchResult(false, "audio_manager", "AudioManager unavailable", a11yUp);
         }

@@ -1,38 +1,22 @@
 package com.asser.launcher.util;
 
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 
 /**
- * Tries known CVTE / MStar / Android TV source-switcher intents with explicit logging
- * and safe fallback guidance for the physical JAC remote SOURCE button.
+ * Probes ONLY genuine TV input-selector activities (no blind launch of com.cvte.tv.media).
+ * On CVTE_MSD338, HDMI/AV/ATV switching is controlled by the physical JAC remote SOURCE button.
  */
 public final class InputsHelper {
-    private static final String[] SOURCE_ACTIONS = {
+    private static final String[] GENUINE_SOURCE_ACTIONS = {
             "com.cvte.tv.intent.ACTION_SOURCE",
             "com.cvte.intent.action.SWITCH_SOURCE",
             "com.cvte.tv.api.START_SOURCE",
             "com.mstar.android.intent.action.INPUT_SOURCE",
             "android.media.tv.action.SETUP_INPUTS",
             "android.settings.TV_INPUT_SETTINGS"
-    };
-
-    private static final String[][] SOURCE_COMPONENTS = {
-            {"com.mstar.tv.tvplayer.ui", "com.mstar.tv.tvplayer.ui.RootActivity"},
-            {"com.mstar.tvsetting", "com.mstar.tvsetting.MainActivity"},
-            {"com.cvte.tv.setting", "com.cvte.tv.setting.MainActivity"},
-            {"com.cvte.settings", "com.cvte.settings.MainActivity"}
-    };
-
-    private static final String[] SOURCE_PACKAGES = {
-            "com.mstar.tv.tvplayer.ui",
-            "com.cvte.tv.setting",
-            "com.mstar.tvsetting",
-            "com.cvte.tv.media",
-            "com.cvte.settings"
     };
 
     private InputsHelper() {
@@ -50,52 +34,21 @@ public final class InputsHelper {
 
     public static Result tryOpenTvInputs(Context ctx) {
         PackageManager pm = ctx.getPackageManager();
-
-        for (String action : SOURCE_ACTIONS) {
+        for (String action : GENUINE_SOURCE_ACTIONS) {
             try {
                 Intent i = new Intent(action);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 if (pm.resolveActivity(i, 0) != null) {
                     ctx.startActivity(i);
-                    DiagnosticLogger.log("INPUTS", "Launched action: " + action);
+                    DiagnosticLogger.log("INPUTS", "Launched input selector: " + action);
                     return new Result(true, "تم فتح مداخل التلفاز (" + action + ")");
                 }
             } catch (Exception e) {
-                DiagnosticLogger.log("INPUTS", "Action failed " + action + ": " + e.getMessage());
+                DiagnosticLogger.log("INPUTS", "Input action failed " + action + ": " + e.getMessage());
             }
         }
-
-        for (String[] comp : SOURCE_COMPONENTS) {
-            try {
-                Intent i = new Intent();
-                i.setComponent(new ComponentName(comp[0], comp[1]));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                if (pm.resolveActivity(i, 0) != null) {
-                    ctx.startActivity(i);
-                    DiagnosticLogger.log("INPUTS", "Launched component: " + comp[0] + "/" + comp[1]);
-                    return new Result(true, "تم فتح واجهة المداخل (" + comp[0] + ")");
-                }
-            } catch (Exception e) {
-                DiagnosticLogger.log("INPUTS", "Component failed " + comp[0] + ": " + e.getMessage());
-            }
-        }
-
-        for (String pkg : SOURCE_PACKAGES) {
-            try {
-                Intent i = pm.getLaunchIntentForPackage(pkg);
-                if (i != null) {
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(i);
-                    DiagnosticLogger.log("INPUTS", "Launched package: " + pkg);
-                    return new Result(true, "تم فتح " + pkg);
-                }
-            } catch (Exception e) {
-                DiagnosticLogger.log("INPUTS", "Pkg failed " + pkg + ": " + e.getMessage());
-            }
-        }
-
-        DiagnosticLogger.log("INPUTS", "No CVTE/MStar source intent resolved; user can use physical SOURCE button.");
-        return new Result(false, "لم يُعثر على نافذة مداخل برمجية. استخدم زر SOURCE في ريموت JAC مباشرةً لتبديل HDMI/AV.");
+        DiagnosticLogger.log("INPUTS", "No genuine input selector found; JAC physical SOURCE button handles HDMI/AV/ATV.");
+        return new Result(false, "لا توجد واجهة مداخل برمجية على CVTE_MSD338.");
     }
 
     public static boolean openSettingsSafe(Context ctx, String action) {
