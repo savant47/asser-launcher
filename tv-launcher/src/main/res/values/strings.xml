@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Asser Launcher</string>
+    <string name="a11y_service_name">تحكم Asser عن بُعد</string>
+    <string name="a11y_service_desc">يمكّن أزرار الرجوع والرئيسية والتطبيقات الأخيرة من تطبيق الهاتف عبر الشبكة المحلية فقط.</string>
+</resources>

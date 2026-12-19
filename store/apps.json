@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "updated": "2026-12-19",
+  "apps": [
+    {
+      "id": "fdroid-classic",
+      "name": "F-Droid Classic",
+      "packageName": "org.fdroid.fdroid",
+      "version": "Android 4+ / KitKat",
+      "category": "Store",
+      "essential": true,
+      "minSdk": 19,
+      "description": "متجر التطبيقات الحرة والمفتوحة المصدر (متوافق مع Android 4+ / KitKat لتصفح المستودعات وتحميل ملفات APK).",
+      "apkUrl": "https://f-droid.org/F-Droid.apk"
+    },
+    {
+      "id": "smarttube-armv7",
+      "name": "SmartTube (armeabi-v7a)",
+      "packageName": "com.teamsmart.videomanager.tv",
+      "version": "32.99",
+      "category": "Media",
+      "essential": true,
+      "minSdk": 19,
+      "description": "مشغل يوتيوب خفيف للتلفاز بدون إعلانات (نسخة armeabi-v7a للأجهزة الضعيفة).",
+      "apkUrl": "https://github.com/yuliskov/SmartTube/releases/download/32.99/SmartTube_stable_32.99_armeabi-v7a.apk"
+    },
+    {
+      "id": "file-manager-lite",
+      "name": "Amaze File Manager",
+      "packageName": "com.amaze.filemanager",
+      "version": "F-Droid / Open Source",
+      "category": "Tools",
+      "essential": true,
+      "minSdk": 19,
+      "description": "مدير ملفات خفيف ومفتوح المصدر لتثبيت ملفات APK وتصفح الذاكرة (تأكد من استخدام إصدار Android 4.4 عند التحميل من F-Droid).",
+      "apkUrl": "https://f-droid.org/en/packages/com.amaze.filemanager/"
+    },
+    {
+      "id": "asser-launcher",
+      "name": "Asser Launcher TV",
+      "packageName": "com.asser.launcher",
+      "version": "latest",
+      "category": "System",
+      "essential": false,
+      "minSdk": 19,
+      "description": "لانشر التلفاز الخفيف بدون خدمات جوجل مع ساعة عائمة ومنظف رام وتحكم عن بُعد.",
+      "apkUrl": "https://github.com/savant47/asser-launcher/releases/latest/download/AsserLauncher-TV-latest.apk"
+    }
+  ]
+}

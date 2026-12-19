@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application'
+}
+
+def verCode = (project.findProperty('VERSION_CODE') ?: '1001').toString().toInteger()
+def verName = (project.findProperty('VERSION_NAME') ?: '1.0.1').toString()
+
+android {
+    namespace 'com.asser.launcher'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.asser.launcher'
+        minSdk 19
+        targetSdk 28
+        versionCode verCode
+        versionName verName
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            def ksFile = project.findProperty('KEYSTORE_FILE') ?: System.getenv('KEYSTORE_FILE')
+            if (ksFile != null && !ksFile.toString().isEmpty() && file(ksFile.toString()).exists()) {
+                storeFile file(ksFile.toString())
+                storePassword((project.findProperty('KEYSTORE_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD') ?: '').toString())
+                keyAlias((project.findProperty('KEY_ALIAS') ?: System.getenv('KEY_ALIAS') ?: '').toString())
+                keyPassword((project.findProperty('KEY_PASSWORD') ?: System.getenv('KEY_PASSWORD') ?: '').toString())
+                // v1 (JAR) signature is mandatory for Android 4.4.4 (KitKat, API 19)
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            def ksFile = project.findProperty('KEYSTORE_FILE') ?: System.getenv('KEYSTORE_FILE')
+            if (ksFile != null && !ksFile.toString().isEmpty() && file(ksFile.toString()).exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    packaging {
+        resources {
+            excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+        }
+    }
+}
+
+// STRICT ZERO-DEPENDENCY POLICY: No GMS, No Firebase, No AndroidX, No third-party libs.
+dependencies {
+}

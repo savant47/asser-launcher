@@ -1,0 +1,206 @@
+name: Build & Release Asser Launcher
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next +1 version from latest tag
+        id: version
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+          if [ -z "${LATEST_TAG}" ]; then
+            NEXT_NAME="1.0.1"
+            NEXT_CODE="1001"
+          else
+            CLEAN="${LATEST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "${CLEAN}"
+            MAJOR="${MAJOR:-1}"
+            MINOR="${MINOR:-0}"
+            PATCH="${PATCH:-0}"
+            PATCH=$((PATCH + 1))
+            NEXT_NAME="${MAJOR}.${MINOR}.${PATCH}"
+            ADJ_MAJOR=$((MAJOR > 0 ? MAJOR - 1 : 0))
+            NEXT_CODE=$((1000 + ADJ_MAJOR * 100000 + MINOR * 1000 + PATCH))
+          fi
+          NEXT_TAG="v${NEXT_NAME}"
+          echo "version_name=${NEXT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${NEXT_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${NEXT_TAG} (code ${NEXT_CODE}, prev=${LATEST_TAG:-none})"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34 platform & build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.5
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Prepare release signing keystore
+        id: signing
+        env:
+          SECRET_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="${RUNNER_TEMP}/asser-release.keystore"
+          BOOTSTRAP_B64="signing/asser-release.keystore.b64"
+          KS_ALIAS="${SECRET_KEY_ALIAS:-asser_release}"
+          KS_PASS="${SECRET_KS_PASS:-asser_launcher_public_rel}"
+          KEY_PASS="${SECRET_KEY_PASS:-${KS_PASS}}"
+
+          if [ -n "${SECRET_KS_B64}" ]; then
+            echo "Using repository secret KEYSTORE_BASE64."
+            printf '%s' "${SECRET_KS_B64}" | tr -d '\r\n' | base64 -d > "${KS_PATH}"
+          elif [ -f "${BOOTSTRAP_B64}" ]; then
+            echo "Using committed bootstrap keystore (${BOOTSTRAP_B64})."
+            tr -d '\r\n' < "${BOOTSTRAP_B64}" | base64 -d > "${KS_PATH}"
+          else
+            echo "Generating stable bootstrap release keystore for v1.0.1+..."
+            mkdir -p signing
+            keytool -genkeypair -v \
+              -keystore "${KS_PATH}" \
+              -storetype JKS \
+              -alias "${KS_ALIAS}" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "${KS_PASS}" \
+              -keypass "${KEY_PASS}" \
+              -dname "CN=Asser Launcher, OU=Open, O=Asser, C=EG" >/dev/null 2>&1
+            base64 -w 0 "${KS_PATH}" > "${BOOTSTRAP_B64}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "${BOOTSTRAP_B64}"
+            git commit -m "chore: persist bootstrap release signing keystore [skip ci]" || true
+            git push origin HEAD:main || echo "::warning::Could not push bootstrap keystore; configure KEYSTORE_BASE64 secret for future consistent upgrades."
+          fi
+
+          if [ -n "${SECRET_KS_PASS}" ]; then echo "::add-mask::${SECRET_KS_PASS}"; fi
+          if [ -n "${SECRET_KEY_PASS}" ]; then echo "::add-mask::${SECRET_KEY_PASS}"; fi
+
+          echo "KEYSTORE_FILE=${KS_PATH}" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${KS_ALIAS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+
+      - name: Verify zero third-party dependencies
+        run: |
+          set -euo pipefail
+          for mod in tv-launcher phone-remote; do
+            echo "Checking ${mod}/build.gradle dependencies block..."
+            if grep -qE "implementation|api|compileOnly|runtimeOnly" "${mod}/build.gradle"; then
+              echo "ERROR: ${mod}/build.gradle contains forbidden external dependencies!"
+              exit 1
+            fi
+          done
+          if grep -rnE "import (androidx|android\.support|com\.google\.android\.gms|com\.google\.firebase)\." tv-launcher/src phone-remote/src; then
+            echo "ERROR: Forbidden AndroidX/GMS/Firebase import detected!"
+            exit 1
+          fi
+          echo "Zero-dependency and Zero-GMS check passed."
+
+      - name: Build release APKs
+        run: |
+          set -euo pipefail
+          gradle --no-daemon \
+            -PVERSION_CODE="${{ steps.version.outputs.version_code }}" \
+            -PVERSION_NAME="${{ steps.version.outputs.version_name }}" \
+            :tv-launcher:assembleRelease \
+            :phone-remote:assembleRelease
+
+      - name: Package, verify signatures, and inspect APK sizes
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          TV_SRC="tv-launcher/build/outputs/apk/release/tv-launcher-release.apk"
+          PHONE_SRC="phone-remote/build/outputs/apk/release/phone-remote-release.apk"
+
+          if [ ! -f "${TV_SRC}" ] || [ ! -f "${PHONE_SRC}" ]; then
+            echo "ERROR: Expected release APK not found."
+            ls -la tv-launcher/build/outputs/apk/release/ phone-remote/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          VNAME="${{ steps.version.outputs.version_name }}"
+          cp "${TV_SRC}" "dist/AsserLauncher-TV-latest.apk"
+          cp "${TV_SRC}" "dist/AsserLauncher-TV-v${VNAME}.apk"
+          cp "${PHONE_SRC}" "dist/AsserRemote-Phone-latest.apk"
+          cp "${PHONE_SRC}" "dist/AsserRemote-Phone-v${VNAME}.apk"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          if [ -x "${APKSIGNER}" ]; then
+            echo "=== APK Signature Verification (TV) ==="
+            "${APKSIGNER}" verify --min-sdk-version 19 --verbose "dist/AsserLauncher-TV-latest.apk"
+            echo "=== APK Signature Verification (Phone) ==="
+            "${APKSIGNER}" verify --min-sdk-version 21 --verbose "dist/AsserRemote-Phone-latest.apk"
+          fi
+
+          echo "=== APK Sizes ==="
+          for f in dist/AsserLauncher-TV-latest.apk dist/AsserRemote-Phone-latest.apk; do
+            BYTES="$(wc -c < "$f" | tr -d ' ')"
+            KB=$((BYTES / 1024))
+            echo "$f -> ${BYTES} bytes (${KB} KB)"
+          done
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          VNAME="${{ steps.version.outputs.version_name }}"
+          VCODE="${{ steps.version.outputs.version_code }}"
+          TV_KB=$(( $(wc -c < dist/AsserLauncher-TV-latest.apk) / 1024 ))
+          PHONE_KB=$(( $(wc -c < dist/AsserRemote-Phone-latest.apk) / 1024 ))
+
+          NOTES=$(cat <<EOF
+          Release ${TAG} (versionCode ${VCODE}) — 100% Zero-GMS, Zero-AndroidX pure-Java APKs.
+
+          - **AsserLauncher-TV-latest.apk** (${TV_KB} KB) — \`com.asser.launcher\` (\`minSdk 19\`, \`targetSdk 28\`) for JAC Android 4.4.4 KitKat TV (\`CVTE_MSD338_512M\`).
+          - **AsserRemote-Phone-latest.apk** (${PHONE_KB} KB) — \`com.asser.remote\` (\`minSdk 21\`, \`targetSdk 34\`) ultra-light Phone Remote, Cast & APK Pusher.
+          EOF
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.apk --clobber
+          else
+            gh release create "${TAG}" dist/*.apk \
+              --title "Asser Launcher & Remote ${TAG}" \
+              --notes "${NOTES}" \
+              --target "${GITHUB_SHA}"
+          fi

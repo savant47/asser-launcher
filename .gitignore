@@ -1,0 +1,22 @@
+# Built artifacts & caches
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Raw binary keystores (keep only optional bootstrap base64 if generated)
+*.jks
+*.keystore
+signing/*.keystore
+signing/*.jks
