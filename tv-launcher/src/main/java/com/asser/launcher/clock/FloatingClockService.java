@@ -43,6 +43,7 @@ public final class FloatingClockService extends Service {
     public static final String ACTION_REFRESH = "com.asser.launcher.ACTION_CLOCK_REFRESH";
     public static final String ACTION_REASSERT = "com.asser.launcher.ACTION_CLOCK_REASSERT";
     public static final String ACTION_CLOCK_ERROR = "com.asser.launcher.ACTION_CLOCK_ERROR";
+    public static final String ACTION_STATE_CHANGED = "com.asser.launcher.ACTION_CLOCK_STATE";
     private static final int OP_SYSTEM_ALERT_WINDOW = 24;
 
     public static final int TYPE_AUTO = 0;
@@ -313,6 +314,7 @@ public final class FloatingClockService extends Service {
                         + " pos=(TR x=24,y=20)"
                         + " screen=" + dm.widthPixels + "x" + dm.heightPixels
                         + " vis=" + box.getVisibility());
+                broadcastStateChanged(true);
                 final View addedView = box;
                 mainHandler.postDelayed(new Runnable() {
                     @Override
@@ -338,7 +340,15 @@ public final class FloatingClockService extends Service {
         activeWindowType = -1;
         overlayBlocked = true;
         lastStatus = errs.length() > 0 ? errs.toString() : "addView_failed";
+        broadcastStateChanged(false);
         broadcastError(lastStatus);
+    }
+
+    private void broadcastStateChanged(boolean active) {
+        Intent i = new Intent(ACTION_STATE_CHANGED);
+        i.setPackage(getPackageName());
+        i.putExtra("active", active);
+        sendBroadcast(i);
     }
 
     private void broadcastError(String msg) {
@@ -380,6 +390,7 @@ public final class FloatingClockService extends Service {
     }
 
     private void removeOverlayView() {
+        boolean wasActive = overlayActive;
         if (viewAdded && windowManager != null && clockContainer != null) {
             try {
                 windowManager.removeView(clockContainer);
@@ -392,6 +403,9 @@ public final class FloatingClockService extends Service {
         clockContainer = null;
         timeView = null;
         dateView = null;
+        if (wasActive) {
+            broadcastStateChanged(false);
+        }
     }
 
     @Override

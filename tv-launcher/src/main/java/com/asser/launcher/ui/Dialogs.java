@@ -371,34 +371,33 @@ public final class Dialogs {
     }
 
     public static void showInputsSettingsDialog(final Context ctx, final OnStateChanged onChanged) {
-        InputsHelper.Result probe = InputsHelper.tryOpenTvInputs(ctx);
-        if (probe.launched) {
-            Toast.makeText(ctx, probe.detail, Toast.LENGTH_SHORT).show();
-            return;
-        }
         String[] items = {
+                "فتح السورس / التلفاز الأصلي (HDMI/AV)",
                 "إعدادات النظام (Settings)",
                 "إعدادات الشبكة / Wi-Fi",
                 "إدارة التطبيقات (حذف/تعطيل)",
                 "تجميد اللانشر الأصلي (اختياري)"
         };
         new AlertDialog.Builder(ctx)
-                .setTitle("مداخل / إعدادات التلفاز")
-                .setMessage("تبديل مداخل HDMI / AV / ATV يتم عبر زر SOURCE الفعلي في ريموت JAC مباشرةً (لا توجد واجهة مداخل برمجية في نظام CVTE_MSD338).")
+                .setTitle("مداخل / السورس وإعدادات التلفاز")
+                .setMessage("لتبديل مداخل HDMI / AV / ATV اضغط الخيار الأول لفتح واجهة التلفاز الأصلي، أو استخدم زر SOURCE في ريموت JAC.")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
+                            InputsHelper.Result res = InputsHelper.tryOpenSourceOrStockTv(ctx);
+                            Toast.makeText(ctx, res.detail, Toast.LENGTH_LONG).show();
+                        } else if (which == 1) {
                             if (!InputsHelper.openSettingsSafe(ctx, Settings.ACTION_SETTINGS)) {
                                 Toast.makeText(ctx, "تعذر فتح إعدادات النظام.", Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 1) {
+                        } else if (which == 2) {
                             if (!InputsHelper.openSettingsSafe(ctx, Settings.ACTION_WIFI_SETTINGS)) {
                                 Toast.makeText(ctx, "تعذر فتح إعدادات Wi-Fi.", Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 2) {
-                            AppManagerDialog.show(ctx, onChanged);
                         } else if (which == 3) {
+                            AppManagerDialog.show(ctx, onChanged);
+                        } else if (which == 4) {
                             showStockFreezeDialog(ctx);
                         }
                     }

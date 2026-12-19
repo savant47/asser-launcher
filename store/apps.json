@@ -17,23 +17,23 @@
       "id": "smarttube-armv7",
       "name": "SmartTube (armeabi-v7a)",
       "packageName": "com.teamsmart.videomanager.tv",
-      "version": "32.99",
+      "version": "32.99s",
       "category": "Media",
       "essential": true,
       "minSdk": 19,
       "description": "مشغل يوتيوب خفيف للتلفاز بدون إعلانات (نسخة armeabi-v7a للأجهزة الضعيفة).",
-      "apkUrl": "https://github.com/yuliskov/SmartTube/releases/download/32.99/SmartTube_stable_32.99_armeabi-v7a.apk"
+      "apkUrl": "https://github.com/yuliskov/SmartTube/releases/download/32.99s/SmartTube_stable_32.99_armeabi-v7a.apk"
     },
     {
       "id": "file-manager-lite",
       "name": "Amaze File Manager",
       "packageName": "com.amaze.filemanager",
-      "version": "F-Droid / Open Source",
+      "version": "3.10 (KitKat+)",
       "category": "Tools",
       "essential": true,
       "minSdk": 19,
-      "description": "مدير ملفات خفيف ومفتوح المصدر لتثبيت ملفات APK وتصفح الذاكرة (تأكد من استخدام إصدار Android 4.4 عند التحميل من F-Droid).",
-      "apkUrl": "https://f-droid.org/en/packages/com.amaze.filemanager/"
+      "description": "مدير ملفات خفيف ومفتوح المصدر لتثبيت ملفات APK وتصفح الذاكرة (إصدار 3.10 المباشر متوافق مع Android 4.4 / API 19).",
+      "apkUrl": "https://github.com/TeamAmaze/AmazeFileManager/releases/download/v3.10/app-fdroid-release.apk"
     },
     {
       "id": "asser-launcher",

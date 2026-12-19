@@ -21,6 +21,7 @@ import com.asser.launcher.clock.FloatingClockService;
 import com.asser.launcher.cursor.FloatingCursorService;
 import com.asser.launcher.util.CryptoUtil;
 import com.asser.launcher.util.DiagnosticLogger;
+import com.asser.launcher.util.InputsHelper;
 import com.asser.launcher.util.InstallerHelper;
 import com.asser.launcher.util.NetUtil;
 import com.asser.launcher.util.Prefs;
@@ -276,6 +277,8 @@ public final class LanReceiverService extends Service {
                 sendJson(out, 200, buildAppsJson().toString());
             } else if ("POST".equals(method) && "/launch".equals(path)) {
                 handleLaunch(readBodyBytes(in, contentLength), out);
+            } else if ("POST".equals(method) && "/launch-source".equals(path)) {
+                handleLaunchSource(out);
             } else if ("POST".equals(method) && "/cast".equals(path)) {
                 handleCast(readBodyBytes(in, contentLength), out);
             } else if ("POST".equals(method) && "/push-apk".equals(path)) {
@@ -319,6 +322,20 @@ public final class LanReceiverService extends Service {
         startActivity(launch);
         DiagnosticLogger.log("LAN", "Launched " + pkg);
         sendJson(out, 200, "{\"ok\":true,\"packageName\":" + JSONObject.quote(pkg) + "}");
+    }
+
+    private void handleLaunchSource(OutputStream out) throws Exception {
+        InputsHelper.Result res = InputsHelper.tryOpenSourceOrStockTv(this);
+        JSONObject resp = new JSONObject();
+        resp.put("ok", res.launched);
+        resp.put("launched", res.launched);
+        resp.put("target", res.target);
+        resp.put("detail", res.detail);
+        if (!res.launched) {
+            resp.put("error", res.detail);
+        }
+        DiagnosticLogger.log("LAN", "launch-source ok=" + res.launched + " target=" + res.target);
+        sendJson(out, res.launched ? 200 : 404, resp.toString());
     }
 
     private void handleCast(byte[] body, OutputStream out) throws Exception {

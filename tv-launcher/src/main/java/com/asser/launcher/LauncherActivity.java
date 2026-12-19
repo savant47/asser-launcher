@@ -42,6 +42,7 @@ import com.asser.launcher.ui.Dialogs;
 import com.asser.launcher.util.AppInfo;
 import com.asser.launcher.util.DiagnosticLogger;
 import com.asser.launcher.util.IconCache;
+import com.asser.launcher.util.InputsHelper;
 import com.asser.launcher.util.NetUtil;
 import com.asser.launcher.util.Prefs;
 
@@ -70,6 +71,7 @@ public final class LauncherActivity extends Activity {
 
     private LinearLayout rootLayout;
     private LinearLayout topBar;
+    private LinearLayout actionBar;
     private TextView titleTv;
     private TextView headerClockTv;
     private TextView ramTv;
@@ -172,7 +174,7 @@ public final class LauncherActivity extends Activity {
         rootLayout.setOrientation(LinearLayout.VERTICAL);
         rootLayout.setPadding(pad, pad, pad, pad);
 
-        // Top Header Row 1: Title, Connection Dot, RAM, IP, and always-visible in-launcher Clock + Day + Date
+        // Top Header Row 1: Title, Connection Dot, RAM, IP, and fallback Clock (hidden when FloatingClockService is active)
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -220,14 +222,14 @@ public final class LauncherActivity extends Activity {
         ));
 
         // Top Header Row 2: Dedicated action bar so all 4 buttons have room on 1280x720
-        LinearLayout actionBar = new LinearLayout(this);
+        actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setGravity(Gravity.CENTER_VERTICAL);
         actionBar.setPadding(gap / 2, gap / 2, gap / 2, gap);
 
         btnStore = makeTopButton("المتجر الخفيف", gap);
         btnClean = makeTopButton("تنظيف الرام", gap);
-        btnInputs = makeTopButton("مداخل/الإعدادات", gap);
+        btnInputs = makeTopButton("مداخل/السورس", gap);
         btnSettings = makeTopButton("الإعدادات والسجل", gap);
 
         btnStore.setOnClickListener(new View.OnClickListener() {
@@ -247,15 +249,36 @@ public final class LauncherActivity extends Activity {
         btnInputs.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                DiagnosticLogger.log("CLICK", "Inputs/Settings");
+                DiagnosticLogger.log("CLICK", "Source/TV one-tap");
+                InputsHelper.Result res = InputsHelper.tryOpenSourceOrStockTv(LauncherActivity.this);
+                if (res.launched) {
+                    Toast.makeText(LauncherActivity.this, res.detail, Toast.LENGTH_SHORT).show();
+                } else {
+                    Dialogs.showInputsSettingsDialog(LauncherActivity.this, new Dialogs.OnStateChanged() {
+                        @Override
+                        public void onChanged() {
+                            applyTheme();
+                            updateHeaderClock();
+                            updateStatusBar();
+                            loadAppsAsync();
+                        }
+                    });
+                }
+            }
+        });
+        btnInputs.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
                 Dialogs.showInputsSettingsDialog(LauncherActivity.this, new Dialogs.OnStateChanged() {
                     @Override
                     public void onChanged() {
                         applyTheme();
+                        updateHeaderClock();
                         updateStatusBar();
                         loadAppsAsync();
                     }
                 });
+                return true;
             }
         });
         btnSettings.setOnClickListener(new View.OnClickListener() {
@@ -379,8 +402,30 @@ public final class LauncherActivity extends Activity {
         if (headerClockTv == null) {
             return;
         }
-        headerClockTv.setText(FloatingClockService.formatClockTime(prefs.isClock24h())
-                + "  •  " + FloatingClockService.formatArabicDayAndDate());
+        boolean floatingEnabled = prefs.isClockEnabled();
+        boolean floatingActive = floatingEnabled && FloatingClockService.isOverlayActive();
+        // Show the in-launcher fallback clock ONLY when FloatingClockService is disabled or failed to attach
+        headerClockTv.setVisibility(floatingActive ? View.GONE : View.VISIBLE);
+        if (!floatingActive) {
+            headerClockTv.setText(FloatingClockService.formatClockTime(prefs.isClock24h())
+                    + "  •  " + FloatingClockService.formatArabicDayAndDate());
+        }
+        applyClockReservePadding(floatingEnabled);
+    }
+
+    /** Reserves empty space on the physical RIGHT edge so the Gravity.TOP|RIGHT floating clock pill never overlaps text/buttons. */
+    private void applyClockReservePadding(boolean reserveForFloatingClock) {
+        if (topBar == null || actionBar == null) {
+            return;
+        }
+        float d = getResources().getDisplayMetrics().density;
+        int gap = Math.round(8f * d);
+        int widthPx = getResources().getDisplayMetrics().widthPixels;
+        int rightReserve = reserveForFloatingClock
+                ? Math.min(Math.round(190f * d), widthPx / 4)
+                : gap;
+        topBar.setPadding(gap, gap / 2, rightReserve, gap / 2);
+        actionBar.setPadding(gap / 2, gap / 2, reserveForFloatingClock ? rightReserve : (gap / 2), gap);
     }
 
     private boolean isLayoutRtl() {
@@ -398,7 +443,7 @@ public final class LauncherActivity extends Activity {
         if (gridView != null && gridView.getChildCount() >= 2) {
             View c0 = gridView.getChildAt(0);
             View c1 = gridView.getChildAt(1);
-            if (c0 != null && c1 != null && Math.abs(c0.getTop() - c1.getTop()) < 20) {
+            if (c0 != null && c1 != null && Math.abs(c0.getTop() - c1.getTop()) < 20 && c0.getLeft() != c1.getLeft()) {
                 return c0.getLeft() > c1.getLeft();
             }
         }
@@ -574,6 +619,7 @@ public final class LauncherActivity extends Activity {
         clockErrorReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
+                updateHeaderClock();
                 String err = intent.getStringExtra("error");
                 if (!clockPromptShownThisSession && !isFinishing()) {
                     clockPromptShownThisSession = true;
@@ -618,6 +664,7 @@ public final class LauncherActivity extends Activity {
         tf.addAction(Intent.ACTION_TIME_CHANGED);
         tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         tf.addAction(FloatingClockService.ACTION_REFRESH);
+        tf.addAction(FloatingClockService.ACTION_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(clockTickReceiver, tf, Context.RECEIVER_NOT_EXPORTED);
         } else {

@@ -92,6 +92,11 @@ public final class TvClient {
         requestJson("POST", ip, "/launch", token, body.toString(), 4000);
     }
 
+    public static JSONObject launchSource(String ip, String token) throws Exception {
+        String resp = requestJson("POST", ip, "/launch-source", token, "{}", 5000);
+        return new JSONObject(resp);
+    }
+
     public static String castUrl(String ip, String token, String url, String title, String mode) throws Exception {
         JSONObject body = new JSONObject();
         body.put("url", url);

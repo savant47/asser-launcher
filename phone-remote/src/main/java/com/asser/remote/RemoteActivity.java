@@ -242,24 +242,33 @@ public final class RemoteActivity extends Activity {
         ipRow.addView(btnScan);
         root.addView(ipRow);
 
-        // 2. D-Pad & Media Remote
+        // 2. D-Pad & Media Remote (explicitly forced LTR so physical ◀ is always left and ▶ is always right)
         addSectionSpace(gap);
+        LinearLayout dpadContainer = new LinearLayout(this);
+        dpadContainer.setOrientation(LinearLayout.VERTICAL);
+        dpadContainer.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+
         LinearLayout dpadUpRow = row();
+        dpadUpRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         dpadUpRow.setGravity(Gravity.CENTER);
         dpadUpRow.addView(makeKeyBtn("▲", "up", false), dpLp(96, 52, gap / 2));
-        root.addView(dpadUpRow);
+        dpadContainer.addView(dpadUpRow);
 
         LinearLayout dpadMidRow = row();
+        dpadMidRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         dpadMidRow.setGravity(Gravity.CENTER);
-        dpadMidRow.addView(makeKeyBtn("▶", "right", false), dpLp(86, 52, gap / 2));
-        dpadMidRow.addView(makeKeyBtn("OK", "ok", true), dpLp(86, 52, gap / 2));
         dpadMidRow.addView(makeKeyBtn("◀", "left", false), dpLp(86, 52, gap / 2));
-        root.addView(dpadMidRow);
+        dpadMidRow.addView(makeKeyBtn("OK", "ok", true), dpLp(86, 52, gap / 2));
+        dpadMidRow.addView(makeKeyBtn("▶", "right", false), dpLp(86, 52, gap / 2));
+        dpadContainer.addView(dpadMidRow);
 
         LinearLayout dpadDownRow = row();
+        dpadDownRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         dpadDownRow.setGravity(Gravity.CENTER);
         dpadDownRow.addView(makeKeyBtn("▼", "down", false), dpLp(96, 52, gap / 2));
-        root.addView(dpadDownRow);
+        dpadContainer.addView(dpadDownRow);
+
+        root.addView(dpadContainer);
 
         LinearLayout navRow = row();
         navRow.addView(makeKeyBtn("رجوع", "back", false), wLp(1f, gap / 2));
@@ -274,6 +283,15 @@ public final class RemoteActivity extends Activity {
         root.addView(volRow);
 
         LinearLayout quickRow = row();
+        Button btnSource = makeBtn("سورس / TV", true);
+        btnSource.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runLaunchSource();
+            }
+        });
+        quickRow.addView(btnSource, wLp(1f, gap / 2));
+
         Button btnClock = makeBtn("الساعة العائمة", false);
         btnClock.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -283,7 +301,7 @@ public final class RemoteActivity extends Activity {
         });
         quickRow.addView(btnClock, wLp(1f, gap / 2));
 
-        Button btnClean = makeBtn("تنظيف رام الشاشة", false);
+        Button btnClean = makeBtn("تنظيف الرام", false);
         btnClean.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -822,6 +840,40 @@ public final class RemoteActivity extends Activity {
                             reportCmdError(key, e.getMessage());
                         }
                     });
+                }
+            }
+        });
+    }
+
+    private void runLaunchSource() {
+        final String ip = requireIpAndToken();
+        if (ip == null) {
+            return;
+        }
+        final String token = prefs.getToken();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject obj = TvClient.launchSource(ip, token);
+                    final boolean ok = obj.optBoolean("ok", obj.optBoolean("launched", false));
+                    final String target = obj.optString("target", "");
+                    final String detail = obj.optString("detail", "");
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (ok) {
+                                String msg = !target.isEmpty() ? ("تم فتح السورس: " + target) : "تم فتح واجهة السورس/TV";
+                                reportCmdOk("سورس/TV", msg);
+                                Toast.makeText(RemoteActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            } else {
+                                reportCmdError("سورس/TV", !detail.isEmpty() ? detail : "تعذر العثور على تطبيق التلفاز الأصلي");
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    DiagnosticLogger.log("SOURCE", "launch-source err: " + e.getMessage());
+                    showErr("سورس/TV", "فشل فتح السورس: " + e.getMessage());
                 }
             }
         });
