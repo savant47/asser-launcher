@@ -57,6 +57,11 @@
             android:exported="false" />
 
         <service
+            android:name=".cursor.FloatingCursorService"
+            android:enabled="true"
+            android:exported="false" />
+
+        <service
             android:name=".lan.LanReceiverService"
             android:enabled="true"
             android:exported="false" />

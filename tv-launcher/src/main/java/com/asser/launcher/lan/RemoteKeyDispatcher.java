@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -17,11 +18,30 @@ import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 /**
- * Dispatches LAN D-pad, navigation, and volume actions cleanly without root.
+ * Dispatches LAN D-pad, navigation, and volume actions cleanly without root,
+ * returning structured DispatchResult telemetry for logging and Phone Remote UI feedback.
  */
 public final class RemoteKeyDispatcher {
+    public static final String ACTION_REMOTE_KEY = "com.asser.launcher.ACTION_REMOTE_KEY";
+    public static final String EXTRA_KEYCODE = "extra_keycode";
+    public static final String EXTRA_KEY_NAME = "extra_key_name";
+
     private static volatile WeakReference<Activity> foregroundActivity = null;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    public static final class DispatchResult {
+        public final boolean dispatched;
+        public final String method;
+        public final String error;
+        public final boolean a11yActive;
+
+        public DispatchResult(boolean dispatched, String method, String error, boolean a11yActive) {
+            this.dispatched = dispatched;
+            this.method = method;
+            this.error = error;
+            this.a11yActive = a11yActive;
+        }
+    }
 
     private RemoteKeyDispatcher() {
     }
@@ -37,9 +57,30 @@ public final class RemoteKeyDispatcher {
         }
     }
 
-    public static boolean dispatch(final Context ctx, String rawKey) {
-        if (rawKey == null) {
-            return false;
+    public static Activity getForegroundActivity() {
+        WeakReference<Activity> ref = foregroundActivity;
+        Activity a = ref != null ? ref.get() : null;
+        return (a != null && !a.isFinishing()) ? a : null;
+    }
+
+    public static boolean dispatchScroll(final float dy) {
+        final Activity act = getForegroundActivity();
+        if (act instanceof LauncherActivity) {
+            MAIN.post(new Runnable() {
+                @Override
+                public void run() {
+                    ((LauncherActivity) act).handleRemoteScroll(dy);
+                }
+            });
+            return true;
+        }
+        return false;
+    }
+
+    public static DispatchResult dispatch(final Context ctx, String rawKey) {
+        boolean a11yUp = RemoteAccessibilityService.isRunning();
+        if (rawKey == null || rawKey.trim().isEmpty()) {
+            return new DispatchResult(false, "none", "Empty key command", a11yUp);
         }
         final String key = rawKey.trim().toLowerCase(Locale.US);
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
@@ -47,72 +88,105 @@ public final class RemoteKeyDispatcher {
         if ("volume_up".equals(key)) {
             if (am != null) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
-                return true;
+                DiagnosticLogger.log("DPAD", "volume_up -> audio_manager");
+                return new DispatchResult(true, "audio_manager", "", a11yUp);
             }
-            return false;
+            return new DispatchResult(false, "audio_manager", "AudioManager unavailable", a11yUp);
         }
         if ("volume_down".equals(key)) {
             if (am != null) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
-                return true;
+                DiagnosticLogger.log("DPAD", "volume_down -> audio_manager");
+                return new DispatchResult(true, "audio_manager", "", a11yUp);
             }
-            return false;
+            return new DispatchResult(false, "audio_manager", "AudioManager unavailable", a11yUp);
         }
         if ("mute".equals(key)) {
             if (am != null) {
-                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                if (Build.VERSION.SDK_INT >= 23) {
                     am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI);
                 } else {
                     //noinspection deprecation
                     am.setStreamMute(AudioManager.STREAM_MUSIC, true);
                 }
-                return true;
+                DiagnosticLogger.log("DPAD", "mute -> audio_manager");
+                return new DispatchResult(true, "audio_manager", "", a11yUp);
             }
-            return false;
+            return new DispatchResult(false, "audio_manager", "AudioManager unavailable", a11yUp);
         }
 
         final RemoteAccessibilityService a11y = RemoteAccessibilityService.getActive();
         if ("home".equals(key)) {
             if (a11y != null && a11y.performHome()) {
-                return true;
+                DiagnosticLogger.log("DPAD", "home -> accessibility_global");
+                return new DispatchResult(true, "accessibility_global", "", true);
             }
-            Intent home = new Intent(ctx, LauncherActivity.class);
-            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            ctx.startActivity(home);
-            return true;
+            try {
+                Intent home = new Intent(ctx, LauncherActivity.class);
+                home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                ctx.startActivity(home);
+                DiagnosticLogger.log("DPAD", "home -> intent_home");
+                return new DispatchResult(true, "intent_home", "", a11yUp);
+            } catch (Exception e) {
+                DiagnosticLogger.log("DPAD", "home failed: " + e.getMessage());
+                return new DispatchResult(false, "intent_home", e.getMessage(), a11yUp);
+            }
         }
         if ("recents".equals(key)) {
-            if (a11y != null) {
-                return a11y.performRecents();
+            if (a11y != null && a11y.performRecents()) {
+                DiagnosticLogger.log("DPAD", "recents -> accessibility_global");
+                return new DispatchResult(true, "accessibility_global", "", true);
             }
-            return false;
-        }
-        if ("back".equals(key) && foregroundActivity == null && a11y != null) {
-            return a11y.performBack();
+            String err = "Accessibility disabled — enable 'تحكم Asser عن بُعد' in TV Settings > Accessibility.";
+            DiagnosticLogger.log("DPAD", "recents failed: " + err);
+            return new DispatchResult(false, "none", err, a11yUp);
         }
 
         final int keyCode = mapKeyCode(key);
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN) {
-            return false;
+            DiagnosticLogger.log("DPAD", "unknown key=" + key);
+            return new DispatchResult(false, "none", "Unknown key: " + key, a11yUp);
         }
 
-        MAIN.post(new Runnable() {
-            @Override
-            public void run() {
-                WeakReference<Activity> ref = foregroundActivity;
-                Activity act = ref != null ? ref.get() : null;
-                if (act != null && !act.isFinishing()) {
-                    long now = SystemClock.uptimeMillis();
-                    act.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
-                    act.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
-                } else if (keyCode == KeyEvent.KEYCODE_BACK && a11y != null) {
-                    a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-                } else {
-                    DiagnosticLogger.log("DPAD", "No foreground activity or A11Y for key=" + key);
-                }
+        final Activity fg = getForegroundActivity();
+        if (fg != null) {
+            // Send scoped local broadcast to foreground LauncherActivity / CastPlayerActivity
+            // (fallback directly to dispatchKeyEvent for non-LauncherActivity windows like CastPlayer)
+            if (fg instanceof LauncherActivity) {
+                Intent b = new Intent(ACTION_REMOTE_KEY);
+                b.setPackage(ctx.getPackageName());
+                b.putExtra(EXTRA_KEYCODE, keyCode);
+                b.putExtra(EXTRA_KEY_NAME, key);
+                ctx.sendBroadcast(b);
+                DiagnosticLogger.log("DPAD", key + " -> local_broadcast (keyCode=" + keyCode + ")");
+                return new DispatchResult(true, "local_broadcast", "", a11yUp);
             }
-        });
-        return true;
+            MAIN.post(new Runnable() {
+                @Override
+                public void run() {
+                    Activity act = getForegroundActivity();
+                    if (act != null) {
+                        long now = SystemClock.uptimeMillis();
+                        act.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+                        act.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+                    }
+                }
+            });
+            DiagnosticLogger.log("DPAD", key + " -> activity_dispatch (" + fg.getClass().getSimpleName() + ")");
+            return new DispatchResult(true, "activity_dispatch", "", a11yUp);
+        }
+
+        if ("back".equals(key) && a11y != null) {
+            boolean ok = a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            DiagnosticLogger.log("DPAD", "back -> accessibility_global ok=" + ok);
+            return new DispatchResult(ok, "accessibility_global", ok ? "" : "GLOBAL_ACTION_BACK failed", true);
+        }
+
+        String err = a11yUp
+                ? "Inside external app: Android only allows BACK/HOME/RECENTS without root."
+                : "No active Asser screen and Accessibility disabled — enable 'تحكم Asser عن بُعد' on TV.";
+        DiagnosticLogger.log("DPAD", key + " not dispatched: " + err);
+        return new DispatchResult(false, "none", err, a11yUp);
     }
 
     private static int mapKeyCode(String key) {

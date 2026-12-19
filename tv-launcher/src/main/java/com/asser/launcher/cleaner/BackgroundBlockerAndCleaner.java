@@ -295,6 +295,38 @@ public final class BackgroundBlockerAndCleaner {
         }
     }
 
+    public static String rootEnablePackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return "اسم الحزمة فارغ.";
+        }
+        Process p = null;
+        try {
+            String safe = pkg.replaceAll("[^a-zA-Z0-9._]", "");
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "pm enable " + safe});
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder out = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                out.append(line).append(' ');
+            }
+            br.close();
+            int exit = p.waitFor();
+            String msg = out.toString().trim();
+            DiagnosticLogger.log("FREEZE", "su pm enable " + safe + " exit=" + exit + " " + msg);
+            if (exit == 0) {
+                return "تم تفعيل " + safe + " بنجاح.";
+            }
+            return "فشل التفعيل (" + exit + "): " + msg;
+        } catch (Exception e) {
+            DiagnosticLogger.log("FREEZE", "Root enable error: " + e.getMessage());
+            return "الروت غير متاح أو تم الرفض: " + e.getMessage();
+        } finally {
+            if (p != null) {
+                p.destroy();
+            }
+        }
+    }
+
     public static String buildAdbCommands(Context ctx, List<String> packages) {
         String ip = NetUtil.getLocalIpv4();
         StringBuilder sb = new StringBuilder();

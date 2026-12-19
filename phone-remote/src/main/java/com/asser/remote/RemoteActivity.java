@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,12 +19,14 @@ import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,6 +41,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +49,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ultra-light single-screen Arabic RTL Phone Remote, URL Cast & LAN APK Pusher.
+ * Ultra-light single-screen Arabic RTL Phone Remote, Touch Mouse, URL Cast & LAN APK Pusher.
  * Zero GMS, zero AndroidX, zero launcher/home intent.
  */
 public final class RemoteActivity extends Activity {
@@ -60,11 +64,18 @@ public final class RemoteActivity extends Activity {
     private LinearLayout root;
     private TextView headerTv;
     private TextView statusTv;
+    private TextView pairBadgeTv;
+    private TextView cmdStatusTv;
     private EditText emailEt;
     private EditText ipEt;
     private EditText castEt;
     private Button btnScan;
     private Button btnConnect;
+    private Button btnMouseToggle;
+    private LinearLayout mousePanel;
+    private TextView mousePadView;
+    private TextView sensLabelTv;
+    private SeekBar sensBar;
     private Button btnCast;
     private Button btnTvApps;
     private Button btnStorePush;
@@ -74,6 +85,17 @@ public final class RemoteActivity extends Activity {
     private final List<Button> styledButtons = new ArrayList<Button>();
 
     private String pendingSharedUrl = null;
+    private boolean mousePanelOpen = false;
+    private float lastTouchX = 0f;
+    private float lastTouchY = 0f;
+    private float downTouchX = 0f;
+    private float downTouchY = 0f;
+    private float pendingDx = 0f;
+    private float pendingDy = 0f;
+    private boolean touchMoved = false;
+    private boolean longPressFired = false;
+    private long lastMoveSendMs = 0L;
+    private Runnable longPressRunnable;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,12 +103,19 @@ public final class RemoteActivity extends Activity {
         prefs = Prefs.get(this);
         buildUi();
         applyTheme();
+        updatePairBadge();
         handleShareIntent(getIntent());
         DiagnosticLogger.log("UI", "RemoteActivity started v" + BuildConfig.VERSION_NAME);
 
         if (!prefs.getLastIp().isEmpty() && !prefs.getToken().isEmpty()) {
             connectManualIp(prefs.getLastIp(), true);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        saveCredentialsSilent();
+        super.onPause();
     }
 
     @Override
@@ -154,8 +183,19 @@ public final class RemoteActivity extends Activity {
         statusTv = new TextView(this);
         statusTv.setText("غير متصل — أدخل نفس البريد في التلفاز واضغط بحث");
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        statusTv.setPadding(0, gap / 2, 0, gap);
+        statusTv.setPadding(0, gap / 2, 0, 2);
         root.addView(statusTv);
+
+        pairBadgeTv = new TextView(this);
+        pairBadgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        pairBadgeTv.setPadding(0, 0, 0, gap / 2);
+        root.addView(pairBadgeTv);
+
+        cmdStatusTv = new TextView(this);
+        cmdStatusTv.setText("الأمر الأخير: جاهز");
+        cmdStatusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        cmdStatusTv.setPadding(gap, gap / 2, gap, gap / 2);
+        root.addView(cmdStatusTv);
 
         // 1. Account & Wi-Fi/Hotspot Link Bar
         emailEt = new EditText(this);
@@ -180,10 +220,10 @@ public final class RemoteActivity extends Activity {
         btnConnect.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                saveEmailFromField();
+                saveCredentialsSilent();
                 String ip = ipEt.getText().toString().trim();
                 if (ip.isEmpty()) {
-                    Toast.makeText(RemoteActivity.this, "أدخل IP الشاشة أولاً.", Toast.LENGTH_SHORT).show();
+                    reportCmdError("اتصال", "أدخل IP الشاشة أولاً.");
                     return;
                 }
                 connectManualIp(ip, false);
@@ -195,7 +235,7 @@ public final class RemoteActivity extends Activity {
         btnScan.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                saveEmailFromField();
+                saveCredentialsSilent();
                 startDiscovery();
             }
         });
@@ -253,6 +293,89 @@ public final class RemoteActivity extends Activity {
         quickRow.addView(btnClean, wLp(1f, gap / 2));
         root.addView(quickRow);
 
+        // 2b. Toggleable Touch Mouse Trackpad
+        addSectionSpace(gap / 2);
+        btnMouseToggle = makeBtn("🖱️ ماوس اللمس: إظهار المؤشر واللوحة", false);
+        btnMouseToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleTouchMouse();
+            }
+        });
+        root.addView(btnMouseToggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mousePanel = new LinearLayout(this);
+        mousePanel.setOrientation(LinearLayout.VERTICAL);
+        mousePanel.setVisibility(View.GONE);
+        mousePanel.setPadding(0, gap / 2, 0, gap / 2);
+
+        sensLabelTv = new TextView(this);
+        sensLabelTv.setText("حساسية المؤشر: " + prefs.getMouseSensitivity());
+        sensLabelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        mousePanel.addView(sensLabelTv);
+
+        sensBar = new SeekBar(this);
+        sensBar.setMax(35);
+        sensBar.setProgress(Math.max(0, prefs.getMouseSensitivity() - 5));
+        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int s = progress + 5;
+                prefs.setMouseSensitivity(s);
+                sensLabelTv.setText("حساسية المؤشر: " + s);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        mousePanel.addView(sensBar);
+
+        LinearLayout padAndScroll = row();
+        mousePadView = new TextView(this);
+        mousePadView.setText("اسحب لتحريك المؤشر\nاضغط للنقر • مطوّل للقائمة");
+        mousePadView.setGravity(Gravity.CENTER);
+        mousePadView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        GradientDrawable padBg = new GradientDrawable();
+        padBg.setCornerRadius(12f * d);
+        padBg.setColor(Color.parseColor("#161B22"));
+        padBg.setStroke(Math.round(2f * d), Color.parseColor("#38BDF8"));
+        mousePadView.setBackground(padBg);
+        setupTrackpadTouch(mousePadView);
+
+        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(0, Math.round(165f * d), 1f);
+        padLp.setMargins(0, gap / 2, gap / 2, 0);
+        padAndScroll.addView(mousePadView, padLp);
+
+        LinearLayout scrollCol = new LinearLayout(this);
+        scrollCol.setOrientation(LinearLayout.VERTICAL);
+        Button btnScrollUp = makeBtn("▲\nتمرير", false);
+        btnScrollUp.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendPointerAction("scroll", 0f, -180f, true);
+            }
+        });
+        Button btnScrollDown = makeBtn("▼\nتمرير", false);
+        btnScrollDown.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendPointerAction("scroll", 0f, 180f, true);
+            }
+        });
+        scrollCol.addView(btnScrollUp, new LinearLayout.LayoutParams(Math.round(74f * d), 0, 1f));
+        scrollCol.addView(btnScrollDown, new LinearLayout.LayoutParams(Math.round(74f * d), 0, 1f));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(165f * d));
+        scLp.topMargin = gap / 2;
+        padAndScroll.addView(scrollCol, scLp);
+
+        mousePanel.addView(padAndScroll);
+        root.addView(mousePanel);
+
         // 3. Quick Cast Bar
         addSectionSpace(gap);
         castEt = new EditText(this);
@@ -266,7 +389,7 @@ public final class RemoteActivity extends Activity {
             public void onClick(View v) {
                 String url = castEt.getText().toString().trim();
                 if (url.isEmpty()) {
-                    Toast.makeText(RemoteActivity.this, "أدخل رابط البث أولاً.", Toast.LENGTH_SHORT).show();
+                    reportCmdError("بث", "أدخل رابط البث أولاً.");
                     return;
                 }
                 sendCast(url);
@@ -319,6 +442,136 @@ public final class RemoteActivity extends Activity {
         setContentView(scrollRoot);
     }
 
+    private void setupTrackpadTouch(View pad) {
+        pad.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+                int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    downTouchX = ev.getX();
+                    downTouchY = ev.getY();
+                    lastTouchX = downTouchX;
+                    lastTouchY = downTouchY;
+                    pendingDx = 0f;
+                    pendingDy = 0f;
+                    touchMoved = false;
+                    longPressFired = false;
+                    longPressRunnable = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!touchMoved) {
+                                longPressFired = true;
+                                sendPointerAction("long_press", 0f, 0f, true);
+                            }
+                        }
+                    };
+                    mainHandler.postDelayed(longPressRunnable, 550L);
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_MOVE) {
+                    float dx = ev.getX() - lastTouchX;
+                    float dy = ev.getY() - lastTouchY;
+                    lastTouchX = ev.getX();
+                    lastTouchY = ev.getY();
+                    float totalMove = Math.abs(ev.getX() - downTouchX) + Math.abs(ev.getY() - downTouchY);
+                    if (totalMove > 10f && !touchMoved) {
+                        touchMoved = true;
+                        if (longPressRunnable != null) {
+                            mainHandler.removeCallbacks(longPressRunnable);
+                        }
+                    }
+                    if (touchMoved) {
+                        float scale = prefs.getMouseSensitivity() / 10f;
+                        pendingDx += dx * scale;
+                        pendingDy += dy * scale;
+                        long now = System.currentTimeMillis();
+                        if (now - lastMoveSendMs >= 45L && (Math.abs(pendingDx) >= 1f || Math.abs(pendingDy) >= 1f)) {
+                            lastMoveSendMs = now;
+                            float sendX = pendingDx;
+                            float sendY = pendingDy;
+                            pendingDx = 0f;
+                            pendingDy = 0f;
+                            sendPointerAction("move", sendX, sendY, false);
+                        }
+                    }
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    if (longPressRunnable != null) {
+                        mainHandler.removeCallbacks(longPressRunnable);
+                    }
+                    if (action == MotionEvent.ACTION_UP && !touchMoved && !longPressFired) {
+                        sendPointerAction("tap", 0f, 0f, true);
+                    } else if (touchMoved && (Math.abs(pendingDx) >= 1f || Math.abs(pendingDy) >= 1f)) {
+                        sendPointerAction("move", pendingDx, pendingDy, false);
+                        pendingDx = 0f;
+                        pendingDy = 0f;
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void toggleTouchMouse() {
+        mousePanelOpen = !mousePanelOpen;
+        mousePanel.setVisibility(mousePanelOpen ? View.VISIBLE : View.GONE);
+        btnMouseToggle.setText(mousePanelOpen ? "🖱️ ماوس اللمس: إخفاء المؤشر واللوحة" : "🖱️ ماوس اللمس: إظهار المؤشر واللوحة");
+        sendPointerAction(mousePanelOpen ? "show" : "hide", 0f, 0f, true);
+    }
+
+    private void sendPointerAction(final String action, final float dx, final float dy, final boolean showErrorsToast) {
+        final String ip = requireIpAndToken();
+        if (ip == null) {
+            return;
+        }
+        final String token = prefs.getToken();
+        final long t0 = System.currentTimeMillis();
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject resp = TvClient.sendPointer(ip, token, action, dx, dy);
+                    final long ms = System.currentTimeMillis() - t0;
+                    final boolean ok = resp.optBoolean("dispatched", resp.optBoolean("ok", false));
+                    final String method = resp.optString("method", "?");
+                    final String err = resp.optString("error", "");
+                    if (!"move".equals(action) || !ok) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (ok) {
+                                    cmdStatusTv.setText("✓ مؤشر (" + action + ") via " + method + " [" + ms + "ms]");
+                                    cmdStatusTv.setTextColor(Color.parseColor("#22C55E"));
+                                } else {
+                                    cmdStatusTv.setText("✗ مؤشر (" + action + "): " + err);
+                                    cmdStatusTv.setTextColor(Color.parseColor("#F87171"));
+                                    if (showErrorsToast) {
+                                        Toast.makeText(RemoteActivity.this, err, Toast.LENGTH_LONG).show();
+                                    }
+                                }
+                            }
+                        });
+                    }
+                } catch (final Exception e) {
+                    DiagnosticLogger.log("POINTER", action + " err: " + e.getMessage());
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cmdStatusTv.setText("✗ مؤشر (" + action + "): " + e.getMessage());
+                            cmdStatusTv.setTextColor(Color.parseColor("#F87171"));
+                            if (showErrorsToast) {
+                                Toast.makeText(RemoteActivity.this, e.getMessage(), Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     private void applyTheme() {
         boolean dark = prefs.isDarkTheme();
         int bg = Color.parseColor(dark ? "#0D1117" : "#F1F5F9");
@@ -330,6 +583,11 @@ public final class RemoteActivity extends Activity {
         root.setBackgroundColor(bg);
         headerTv.setTextColor(fg);
         statusTv.setTextColor(sub);
+        pairBadgeTv.setTextColor(sub);
+        cmdStatusTv.setTextColor(sub);
+        cmdStatusTv.setBackgroundColor(Color.parseColor(dark ? "#161B22" : "#E2E8F0"));
+        sensLabelTv.setTextColor(sub);
+        mousePadView.setTextColor(sub);
 
         EditText[] ets = {emailEt, ipEt, castEt};
         for (EditText et : ets) {
@@ -395,28 +653,49 @@ public final class RemoteActivity extends Activity {
         return lp;
     }
 
-    private void saveEmailFromField() {
-        prefs.setEmail(emailEt.getText().toString().trim());
+    private void saveCredentialsSilent() {
+        String email = emailEt.getText().toString().trim();
+        prefs.setEmail(email);
+        String ip = ipEt.getText().toString().trim();
+        if (!ip.isEmpty()) {
+            prefs.setLastTv(ip, prefs.getLastName());
+        }
+        updatePairBadge();
+    }
+
+    private void updatePairBadge() {
+        pairBadgeTv.setText("بصمة مفتاح الربط (SHA-256): #" + prefs.getTokenPrefix() + "  (يجب أن تطابق التلفاز)");
     }
 
     private String requireIpAndToken() {
-        saveEmailFromField();
+        saveCredentialsSilent();
         String ip = ipEt.getText().toString().trim();
         if (prefs.getToken().isEmpty()) {
-            Toast.makeText(this, "أدخل بريد الربط أولاً.", Toast.LENGTH_SHORT).show();
+            reportCmdError("تحقق", "أدخل بريد الربط أولاً (نفس البريد على التلفاز).");
             return null;
         }
         if (ip.isEmpty()) {
-            Toast.makeText(this, "اضغط بحث تلقائي أو أدخل IP الشاشة.", Toast.LENGTH_SHORT).show();
+            reportCmdError("تحقق", "اضغط بحث تلقائي أو أدخل IP الشاشة.");
             return null;
         }
         return ip;
     }
 
+    private void reportCmdOk(String cmd, String detail) {
+        cmdStatusTv.setText("✓ " + cmd + ": " + detail);
+        cmdStatusTv.setTextColor(Color.parseColor("#22C55E"));
+    }
+
+    private void reportCmdError(String cmd, String msg) {
+        cmdStatusTv.setText("✗ " + cmd + ": " + msg);
+        cmdStatusTv.setTextColor(Color.parseColor("#F87171"));
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
     private void startDiscovery() {
         final String token = prefs.getToken();
         if (token.isEmpty()) {
-            Toast.makeText(this, "أدخل بريد الربط أولاً.", Toast.LENGTH_SHORT).show();
+            reportCmdError("بحث", "أدخل بريد الربط أولاً.");
             return;
         }
         statusTv.setText("جاري البحث عبر Wi-Fi / Hotspot...");
@@ -432,7 +711,8 @@ public final class RemoteActivity extends Activity {
                         discovered.clear();
                         discovered.addAll(list);
                         if (list.isEmpty()) {
-                            statusTv.setText("لم يتم العثور على شاشة. تأكد من نفس الشبكة/البريد أو أدخل IP يدوياً.");
+                            statusTv.setText("لم يتم العثور على شاشة. تأكد من نفس الشبكة والبريد (#" + prefs.getTokenPrefix() + ") أو أدخل IP يدوياً.");
+                            reportCmdError("بحث", "لا توجد شاشة مطابقة لبصمة #" + prefs.getTokenPrefix());
                             return;
                         }
                         if (list.size() == 1) {
@@ -462,6 +742,7 @@ public final class RemoteActivity extends Activity {
         ipEt.setText(d.ip);
         prefs.setLastTv(d.ip, d.deviceName);
         statusTv.setText("● متصل: " + d.deviceName + " (" + d.ip + ") | RAM: " + d.freeRamMb + " MB | v" + d.version);
+        reportCmdOk("ربط", "متصل بـ " + d.ip);
         DiagnosticLogger.log("LINK", "Connected " + d.deviceName + " @ " + d.ip);
         if (pendingSharedUrl != null) {
             String u = pendingSharedUrl;
@@ -474,7 +755,7 @@ public final class RemoteActivity extends Activity {
         final String token = prefs.getToken();
         if (token.isEmpty()) {
             if (!silent) {
-                Toast.makeText(this, "أدخل بريد الربط أولاً.", Toast.LENGTH_SHORT).show();
+                reportCmdError("اتصال", "أدخل بريد الربط أولاً.");
             }
             return;
         }
@@ -482,7 +763,7 @@ public final class RemoteActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    final TvDevice d = TvClient.ping(ip, token, 1500);
+                    final TvDevice d = TvClient.ping(ip, token, 1800);
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -495,6 +776,9 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             statusTv.setText("تعذر الاتصال بـ " + ip + " (" + e.getMessage() + ")");
+                            if (!silent) {
+                                reportCmdError("اتصال", e.getMessage());
+                            }
                         }
                     });
                 }
@@ -508,17 +792,34 @@ public final class RemoteActivity extends Activity {
             return;
         }
         final String token = prefs.getToken();
+        final long t0 = System.currentTimeMillis();
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    TvClient.sendDpad(ip, token, key);
+                    final JSONObject resp = TvClient.sendDpad(ip, token, key);
+                    final long ms = System.currentTimeMillis() - t0;
+                    final boolean ok = resp.optBoolean("dispatched", resp.optBoolean("ok", false));
+                    final String method = resp.optString("method", "?");
+                    final String err = resp.optString("error", "");
+                    final boolean a11y = resp.optBoolean("a11yActive", false);
+                    DiagnosticLogger.log("DPAD", key + " ok=" + ok + " method=" + method + " a11y=" + a11y + " " + ms + "ms " + err);
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (ok) {
+                                reportCmdOk(key, method + " [" + ms + "ms]" + (a11y ? " (A11Y✓)" : ""));
+                            } else {
+                                reportCmdError(key, err.isEmpty() ? "لم يُنفذ الأمر" : err);
+                            }
+                        }
+                    });
                 } catch (final Exception e) {
                     DiagnosticLogger.log("DPAD", "Failed " + key + ": " + e.getMessage());
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            statusTv.setText("خطأ إرسال الأمر: " + e.getMessage());
+                            reportCmdError(key, e.getMessage());
                         }
                     });
                 }
@@ -541,11 +842,13 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             boolean on = obj.optBoolean("clockEnabled", false);
-                            Toast.makeText(RemoteActivity.this, on ? "تم تفعيل الساعة العائمة." : "تم إيقاف الساعة العائمة.", Toast.LENGTH_SHORT).show();
+                            String msg = on ? "تم تفعيل الساعة العائمة." : "تم إيقاف الساعة العائمة.";
+                            reportCmdOk("الساعة", msg);
+                            Toast.makeText(RemoteActivity.this, msg, Toast.LENGTH_SHORT).show();
                         }
                     });
                 } catch (final Exception e) {
-                    showErr("فشل تبديل الساعة: " + e.getMessage());
+                    showErr("الساعة", "فشل تبديل الساعة: " + e.getMessage());
                 }
             }
         });
@@ -569,11 +872,12 @@ public final class RemoteActivity extends Activity {
                             long freed = obj.optLong("freedMb", 0L);
                             int killed = obj.optInt("killedCount", 0);
                             statusTv.setText("● RAM المتاح بعد التنظيف: " + freeAfter + " MB (+" + freed + " MB)");
+                            reportCmdOk("تنظيف", "أُغلق " + killed + " عملية | +" + freed + " MB");
                             Toast.makeText(RemoteActivity.this, "تم إغلاق " + killed + " عملية | المتاح " + freeAfter + " MB", Toast.LENGTH_SHORT).show();
                         }
                     });
                 } catch (final Exception e) {
-                    showErr("فشل تنظيف الرام: " + e.getMessage());
+                    showErr("تنظيف", "فشل تنظيف الرام: " + e.getMessage());
                 }
             }
         });
@@ -594,12 +898,13 @@ public final class RemoteActivity extends Activity {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            reportCmdOk("بث", "تم إرسال الرابط إلى الشاشة");
                             Toast.makeText(RemoteActivity.this, "تم إرسال البث إلى الشاشة!", Toast.LENGTH_SHORT).show();
                         }
                     });
                 } catch (final Exception e) {
                     DiagnosticLogger.log("CAST", "Failed: " + e.getMessage());
-                    showErr("فشل البث: " + e.getMessage());
+                    showErr("بث", "فشل البث: " + e.getMessage());
                 }
             }
         });
@@ -640,8 +945,14 @@ public final class RemoteActivity extends Activity {
                                                 public void run() {
                                                     try {
                                                         TvClient.launchApp(ip, token, chosen.packageName);
+                                                        mainHandler.post(new Runnable() {
+                                                            @Override
+                                                            public void run() {
+                                                                reportCmdOk("تشغيل", chosen.label);
+                                                            }
+                                                        });
                                                     } catch (Exception e) {
-                                                        showErr("فشل التشغيل: " + e.getMessage());
+                                                        showErr("تشغيل", e.getMessage());
                                                     }
                                                 }
                                             });
@@ -656,7 +967,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
-                            Toast.makeText(RemoteActivity.this, "فشل جلب التطبيقات: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            reportCmdError("تطبيقات", e.getMessage());
                         }
                     });
                 }
@@ -702,7 +1013,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
-                            Toast.makeText(RemoteActivity.this, "فشل تحميل المتجر: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            reportCmdError("متجر", e.getMessage());
                         }
                     });
                 }
@@ -764,6 +1075,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
+                            reportCmdOk("APK", "تم إرسال " + entry.name + " للتثبيت");
                             Toast.makeText(RemoteActivity.this, "تم الإرسال! وافق على التثبيت في شاشة التلفاز.", Toast.LENGTH_LONG).show();
                         }
                     });
@@ -773,7 +1085,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
-                            Toast.makeText(RemoteActivity.this, "فشل: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            reportCmdError("APK", e.getMessage());
                         }
                     });
                 } finally {
@@ -803,7 +1115,14 @@ public final class RemoteActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_PICK_APK);
         } catch (Exception e) {
-            Toast.makeText(this, "تعذر فتح منتقي الملفات.", Toast.LENGTH_SHORT).show();
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                startActivityForResult(fallback, REQ_PICK_APK);
+            } catch (Exception ex) {
+                reportCmdError("APK", "تعذر فتح منتقي الملفات.");
+            }
         }
     }
 
@@ -836,14 +1155,11 @@ public final class RemoteActivity extends Activity {
         } finally {
             if (c != null) c.close();
         }
-        if (size <= 0) {
-            Toast.makeText(this, "تعذر معرفة حجم ملف APK.", Toast.LENGTH_SHORT).show();
-            return;
-        }
         final String finalName = name;
-        final long finalSize = size;
+        final long reportedSize = size;
         final ProgressDialog pd = new ProgressDialog(this);
         pd.setTitle("إرسال " + finalName);
+        pd.setMessage("جاري قراءة الملف...");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
         pd.setCancelable(false);
@@ -853,12 +1169,34 @@ public final class RemoteActivity extends Activity {
             @Override
             public void run() {
                 InputStream is = null;
+                File tempCopy = null;
                 try {
-                    is = getContentResolver().openInputStream(uri);
-                    if (is == null) {
-                        throw new Exception("تعذر قراءة الملف.");
+                    long actualSize = reportedSize;
+                    if (actualSize <= 0) {
+                        // Buffer to temp file so Content-Length is exact
+                        tempCopy = new File(getCacheDir(), "tmp_push.apk");
+                        InputStream raw = getContentResolver().openInputStream(uri);
+                        if (raw == null) {
+                            throw new Exception("تعذر قراءة الملف.");
+                        }
+                        FileOutputStream fos = new FileOutputStream(tempCopy);
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = raw.read(buf)) != -1) {
+                            fos.write(buf, 0, n);
+                        }
+                        fos.flush();
+                        fos.close();
+                        raw.close();
+                        actualSize = tempCopy.length();
+                        is = new FileInputStream(tempCopy);
+                    } else {
+                        is = getContentResolver().openInputStream(uri);
                     }
-                    TvClient.pushApkStream(ip, token, is, finalSize, finalName, new TvClient.PushProgress() {
+                    if (is == null || actualSize <= 0) {
+                        throw new Exception("الملف فارغ أو غير قابل للقراءة.");
+                    }
+                    TvClient.pushApkStream(ip, token, is, actualSize, finalName, new TvClient.PushProgress() {
                         @Override
                         public void onProgress(final int percent, final long sentKb, final long totalKb) {
                             mainHandler.post(new Runnable() {
@@ -874,6 +1212,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
+                            reportCmdOk("APK", "تم إرسال " + finalName);
                             Toast.makeText(RemoteActivity.this, "تم إرسال الملف! وافق على التثبيت على الشاشة.", Toast.LENGTH_LONG).show();
                         }
                     });
@@ -883,7 +1222,7 @@ public final class RemoteActivity extends Activity {
                         @Override
                         public void run() {
                             pd.dismiss();
-                            Toast.makeText(RemoteActivity.this, "فشل الإرسال: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            reportCmdError("APK", e.getMessage());
                         }
                     });
                 } finally {
@@ -892,6 +1231,10 @@ public final class RemoteActivity extends Activity {
                             is.close();
                         } catch (Exception ignored) {
                         }
+                    }
+                    if (tempCopy != null && tempCopy.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempCopy.delete();
                     }
                 }
             }
@@ -929,11 +1272,11 @@ public final class RemoteActivity extends Activity {
                 .show();
     }
 
-    private void showErr(final String msg) {
+    private void showErr(final String cmd, final String msg) {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                Toast.makeText(RemoteActivity.this, msg, Toast.LENGTH_SHORT).show();
+                reportCmdError(cmd, msg);
             }
         });
     }
@@ -950,6 +1293,9 @@ public final class RemoteActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (longPressRunnable != null) {
+            mainHandler.removeCallbacks(longPressRunnable);
+        }
         executor.shutdownNow();
         super.onDestroy();
     }

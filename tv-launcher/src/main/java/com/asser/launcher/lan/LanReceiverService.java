@@ -18,6 +18,7 @@ import com.asser.launcher.CastPlayerActivity;
 import com.asser.launcher.R;
 import com.asser.launcher.cleaner.BackgroundBlockerAndCleaner;
 import com.asser.launcher.clock.FloatingClockService;
+import com.asser.launcher.cursor.FloatingCursorService;
 import com.asser.launcher.util.CryptoUtil;
 import com.asser.launcher.util.DiagnosticLogger;
 import com.asser.launcher.util.InstallerHelper;
@@ -57,6 +58,7 @@ public final class LanReceiverService extends Service {
     public static final int HTTP_PORT = 47992;
     public static final String DISCOVER_PREFIX = "ASSER_LAUNCHER_DISCOVER|";
     public static final String ACTION_STATUS_CHANGED = "com.asser.launcher.ACTION_LAN_STATUS";
+    public static final String ACTION_AUTH_ERROR = "com.asser.launcher.ACTION_LAN_AUTH_ERROR";
 
     private static final String CHANNEL_ID = "asser_lan_channel";
     private static final int NOTIF_ID = 4799;
@@ -251,8 +253,17 @@ public final class LanReceiverService extends Service {
             String expectedToken = Prefs.get(this).getToken();
             String providedToken = headers.get("x-account-token");
             if (expectedToken.isEmpty() || !CryptoUtil.constantTimeEquals(expectedToken, providedToken)) {
-                DiagnosticLogger.log("LAN", "403 rejected " + path + " from " + socket.getInetAddress().getHostAddress());
-                sendJson(out, 403, "{\"error\":\"Invalid or missing X-Account-Token\"}");
+                String fromIp = socket.getInetAddress().getHostAddress();
+                String reason = expectedToken.isEmpty()
+                        ? "TV email not configured yet"
+                        : "X-Account-Token mismatch";
+                DiagnosticLogger.log("LAN", "403 rejected " + path + " from " + fromIp + " (" + reason + ")");
+                Intent authErr = new Intent(ACTION_AUTH_ERROR);
+                authErr.setPackage(getPackageName());
+                authErr.putExtra("reason", reason);
+                authErr.putExtra("fromIp", fromIp);
+                sendBroadcast(authErr);
+                sendJson(out, 403, "{\"ok\":false,\"error\":" + JSONObject.quote(reason) + ",\"tvTokenPrefix\":" + JSONObject.quote(Prefs.get(this).getTokenPrefix()) + "}");
                 return;
             }
 
@@ -271,6 +282,8 @@ public final class LanReceiverService extends Service {
                 handlePushApk(in, contentLength, headers.get("x-apk-name"), out);
             } else if ("POST".equals(method) && "/dpad".equals(path)) {
                 handleDpad(readBodyBytes(in, contentLength), out);
+            } else if ("POST".equals(method) && "/pointer".equals(path)) {
+                handlePointer(readBodyBytes(in, contentLength), out);
             } else if ("POST".equals(method) && "/clock".equals(path)) {
                 handleClock(readBodyBytes(in, contentLength), out);
             } else if ("POST".equals(method) && "/clean-ram".equals(path)) {
@@ -375,20 +388,51 @@ public final class LanReceiverService extends Service {
         }
         long elapsedMs = Math.max(1L, System.currentTimeMillis() - startMs);
         int kbps = (int) ((received * 1000L / elapsedMs) / 1024L);
+        if (received < 1024L) {
+            DiagnosticLogger.log("PUSH", "Rejected tiny APK (" + received + " bytes)");
+            sendJson(out, 400, "{\"ok\":false,\"error\":\"APK file too small or empty\"}");
+            return;
+        }
         DiagnosticLogger.log("PUSH", "Received APK " + dest.getName() + " (" + (received / 1024L) + "KB @ " + kbps + "KB/s)");
         InstallerHelper.installApk(this, dest, false);
-        sendJson(out, 200, "{\"ok\":true,\"bytes\":" + received + ",\"speedKbps\":" + kbps + "}");
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("bytes", received);
+        resp.put("speedKbps", kbps);
+        resp.put("fileName", dest.getName());
+        resp.put("installerOpened", true);
+        sendJson(out, 200, resp.toString());
     }
 
     private void handleDpad(byte[] body, OutputStream out) throws Exception {
         JSONObject req = new JSONObject(new String(body, "UTF-8"));
         String key = req.optString("key", "").trim();
-        boolean ok = RemoteKeyDispatcher.dispatch(this, key);
+        RemoteKeyDispatcher.DispatchResult dr = RemoteKeyDispatcher.dispatch(this, key);
         JSONObject resp = new JSONObject();
-        resp.put("ok", ok);
+        resp.put("ok", dr.dispatched);
+        resp.put("dispatched", dr.dispatched);
         resp.put("key", key);
-        resp.put("a11yActive", RemoteAccessibilityService.isRunning());
-        sendJson(out, ok ? 200 : 400, resp.toString());
+        resp.put("method", dr.method);
+        resp.put("error", dr.error);
+        resp.put("a11yActive", dr.a11yActive);
+        sendJson(out, dr.dispatched ? 200 : 400, resp.toString());
+    }
+
+    private void handlePointer(byte[] body, OutputStream out) throws Exception {
+        JSONObject req = new JSONObject(new String(body, "UTF-8"));
+        String action = req.optString("action", "move").trim().toLowerCase(Locale.US);
+        float dx = (float) req.optDouble("dx", 0.0);
+        float dy = (float) req.optDouble("dy", 0.0);
+        FloatingCursorService.PointerResult pr = FloatingCursorService.handleAction(this, action, dx, dy);
+        JSONObject resp = new JSONObject();
+        resp.put("ok", pr.dispatched);
+        resp.put("dispatched", pr.dispatched);
+        resp.put("method", pr.method);
+        resp.put("error", pr.error);
+        resp.put("x", pr.x);
+        resp.put("y", pr.y);
+        resp.put("active", pr.active);
+        sendJson(out, pr.dispatched ? 200 : 400, resp.toString());
     }
 
     private void handleClock(byte[] body, OutputStream out) throws Exception {
@@ -432,7 +476,11 @@ public final class LanReceiverService extends Service {
             obj.put("freeRamMb", mem.freeMb);
             obj.put("totalRamMb", mem.totalMb);
             obj.put("clockEnabled", prefs.isClockEnabled());
+            obj.put("clockActive", FloatingClockService.isOverlayActive());
+            obj.put("clockStatus", FloatingClockService.getLastStatus());
+            obj.put("cursorActive", FloatingCursorService.isActive());
             obj.put("a11yActive", RemoteAccessibilityService.isRunning());
+            obj.put("tokenPrefix", prefs.getTokenPrefix());
             obj.put("version", BuildConfig.VERSION_NAME);
         } catch (Exception ignored) {
         }

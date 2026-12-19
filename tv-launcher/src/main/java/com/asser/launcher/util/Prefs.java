@@ -24,6 +24,7 @@ public final class Prefs {
     private static final String KEY_BOOTSTRAP_SHOWN = "bootstrap_shown";
     private static final String KEY_PINNED = "pinned_pkgs";
     private static final String KEY_HIDDEN = "hidden_pkgs";
+    private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
 
     private final SharedPreferences sp;
     private volatile String email;
@@ -36,6 +37,7 @@ public final class Prefs {
     private volatile boolean bootstrapShown;
     private volatile Set<String> pinned;
     private volatile Set<String> hidden;
+    private volatile long lastUpdateCheckMs;
 
     private static volatile Prefs instance;
 
@@ -63,6 +65,7 @@ public final class Prefs {
         bootstrapShown = sp.getBoolean(KEY_BOOTSTRAP_SHOWN, false);
         pinned = new HashSet<String>(sp.getStringSet(KEY_PINNED, Collections.<String>emptySet()));
         hidden = new HashSet<String>(sp.getStringSet(KEY_HIDDEN, Collections.<String>emptySet()));
+        lastUpdateCheckMs = sp.getLong(KEY_LAST_UPDATE_CHECK, 0L);
     }
 
     public String getEmail() {
@@ -71,6 +74,23 @@ public final class Prefs {
 
     public String getToken() {
         return token;
+    }
+
+    public String getTokenPrefix() {
+        String t = token;
+        if (t == null || t.isEmpty()) {
+            return "(empty)";
+        }
+        return t.length() > 8 ? t.substring(0, 8) : t;
+    }
+
+    public long getLastUpdateCheckMs() {
+        return lastUpdateCheckMs;
+    }
+
+    public void setLastUpdateCheckMs(long ms) {
+        lastUpdateCheckMs = ms;
+        sp.edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply();
     }
 
     public void setEmail(String newEmail) {

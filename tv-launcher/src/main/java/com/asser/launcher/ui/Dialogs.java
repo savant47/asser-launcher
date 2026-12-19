@@ -20,11 +20,13 @@ import android.widget.Toast;
 import com.asser.launcher.BuildConfig;
 import com.asser.launcher.cleaner.BackgroundBlockerAndCleaner;
 import com.asser.launcher.clock.FloatingClockService;
+import com.asser.launcher.cursor.FloatingCursorService;
 import com.asser.launcher.lan.LanReceiverService;
 import com.asser.launcher.lan.RemoteAccessibilityService;
 import com.asser.launcher.store.GitHubAppStore;
 import com.asser.launcher.store.StoreApp;
 import com.asser.launcher.util.DiagnosticLogger;
+import com.asser.launcher.util.InputsHelper;
 import com.asser.launcher.util.InstallerHelper;
 import com.asser.launcher.util.NetUtil;
 import com.asser.launcher.util.Prefs;
@@ -240,34 +242,39 @@ public final class Dialogs {
         });
     }
 
+    public static void showUpdateAvailableDialog(final Context ctx, final GitHubAppStore store,
+                                                 final String latestTag, final String apkUrl) {
+        final StoreApp selfApp = new StoreApp(
+                "asser-launcher-update",
+                "Asser Launcher " + latestTag,
+                BuildConfig.APPLICATION_ID,
+                latestTag,
+                "System",
+                false,
+                19,
+                "تحديث جديد متاح على GitHub Releases.",
+                apkUrl
+        );
+        new AlertDialog.Builder(ctx)
+                .setTitle("يتوفر تحديث: " + latestTag)
+                .setMessage("الإصدار الحالي: v" + BuildConfig.VERSION_NAME + "\nالإصدار الجديد: " + latestTag)
+                .setPositiveButton("تحديث الآن", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        downloadAndInstallApp(ctx, store, selfApp, null);
+                    }
+                })
+                .setNegativeButton("لاحقاً", null)
+                .show();
+    }
+
     private static void checkForUpdate(final Context ctx, final GitHubAppStore store) {
         final ProgressDialog pd = ProgressDialog.show(ctx, "التحديث التلقائي", "جاري التحقق من GitHub Releases...", true, true);
         store.checkSelfUpdate(new GitHubAppStore.UpdateCallback() {
             @Override
             public void onUpdateAvailable(String latestTag, String apkUrl) {
                 pd.dismiss();
-                final StoreApp selfApp = new StoreApp(
-                        "asser-launcher-update",
-                        "Asser Launcher " + latestTag,
-                        BuildConfig.APPLICATION_ID,
-                        latestTag,
-                        "System",
-                        false,
-                        19,
-                        "تحديث جديد متاح على GitHub Releases.",
-                        apkUrl
-                );
-                new AlertDialog.Builder(ctx)
-                        .setTitle("يتوفر تحديث: " + latestTag)
-                        .setMessage("الإصدار الحالي: v" + BuildConfig.VERSION_NAME + "\nالإصدار الجديد: " + latestTag)
-                        .setPositiveButton("تحديث الآن", new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                downloadAndInstallApp(ctx, store, selfApp, null);
-                            }
-                        })
-                        .setNegativeButton("لاحقاً", null)
-                        .show();
+                showUpdateAvailableDialog(ctx, store, latestTag, apkUrl);
             }
 
             @Override
@@ -291,7 +298,7 @@ public final class Dialogs {
         final boolean hasRoot = BackgroundBlockerAndCleaner.isRootAvailable();
 
         StringBuilder msg = new StringBuilder();
-        msg.append("⚠ تنبيه أمان (CVTE_MSD338): تأكد أولاً أن زر Source/Input في الريموت الأصلي يبدّل مداخل HDMI/AV بشكل طبيعي قبل تجميد اللانشر الأصلي.\n\n");
+        msg.append("⚠ تنبيه أمان (CVTE_MSD338): هذا الإجراء اختياري تماماً وغير إلزامي.\nريموت JAC الفعلي يحتوي على زر SOURCE مخصص لتبديل HDMI/AV مباشرةً؛ تأكد أنه يعمل قبل أي تعطيل.\n\n");
         msg.append("• اللانشر الأصلي المكتشف (").append(launchers.size()).append("):\n");
         if (launchers.isEmpty()) {
             msg.append("  (لا يوجد لانشر آخر)\n");
@@ -365,37 +372,42 @@ public final class Dialogs {
 
     public static void showInputsSettingsDialog(final Context ctx) {
         String[] items = {
+                "تبديل المدخل / HDMI / AV (Source)",
                 "إعدادات النظام (Settings)",
                 "إعدادات الشبكة / Wi-Fi",
                 "إعدادات العرض والشاشة",
                 "إعدادات الصوت",
                 "مدير التطبيقات",
                 "إعدادات التطبيق الافتراضي (Home)",
-                "حجب وتجميد اللانشر الأصلي والنظام"
+                "حجب وتجميد اللانشر الأصلي (اختياري)"
         };
         new AlertDialog.Builder(ctx)
                 .setTitle("مداخل / إعدادات التلفاز")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        if (which == 6) {
+                        if (which == 0) {
+                            InputsHelper.Result r = InputsHelper.tryOpenTvInputs(ctx);
+                            Toast.makeText(ctx, r.detail, r.launched ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+                            if (!r.launched) {
+                                InputsHelper.openSettingsSafe(ctx, Settings.ACTION_DISPLAY_SETTINGS);
+                            }
+                            return;
+                        }
+                        if (which == 7) {
                             showStockFreezeDialog(ctx);
                             return;
                         }
                         String action = Settings.ACTION_SETTINGS;
-                        if (which == 1) action = Settings.ACTION_WIFI_SETTINGS;
-                        else if (which == 2) action = Settings.ACTION_DISPLAY_SETTINGS;
-                        else if (which == 3) action = Settings.ACTION_SOUND_SETTINGS;
-                        else if (which == 4) action = Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS;
-                        else if (which == 5) {
+                        if (which == 2) action = Settings.ACTION_WIFI_SETTINGS;
+                        else if (which == 3) action = Settings.ACTION_DISPLAY_SETTINGS;
+                        else if (which == 4) action = Settings.ACTION_SOUND_SETTINGS;
+                        else if (which == 5) action = Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS;
+                        else if (which == 6) {
                             action = Build.VERSION.SDK_INT >= 21 ? Settings.ACTION_HOME_SETTINGS : Settings.ACTION_SETTINGS;
                         }
-                        try {
-                            Intent i = new Intent(action);
-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            ctx.startActivity(i);
-                        } catch (Exception e) {
-                            Toast.makeText(ctx, "غير مدعوم على هذا النظام.", Toast.LENGTH_SHORT).show();
+                        if (!InputsHelper.openSettingsSafe(ctx, action)) {
+                            Toast.makeText(ctx, "تعذر فتح هذه الشاشة على النظام.", Toast.LENGTH_SHORT).show();
                         }
                     }
                 })
@@ -403,18 +415,40 @@ public final class Dialogs {
                 .show();
     }
 
+    public static void showOverlayBlockedPrompt(final Context ctx, String detail) {
+        new AlertDialog.Builder(ctx)
+                .setTitle("صلاحية الساعة العائمة محجوبة")
+                .setMessage("تعذر إظهار الساعة العائمة فوق التطبيقات على هذا الجهاز.\n\nالسبب: " + detail + "\n\nهل تريد فتح إعدادات الصلاحيات الآن؟")
+                .setPositiveButton("فتح الإعدادات", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        FloatingClockService.openOverlaySettings(ctx);
+                    }
+                })
+                .setNegativeButton("لاحقاً", null)
+                .show();
+    }
+
     public static void showSettingsDialog(final Context ctx, final GitHubAppStore store, final OnStateChanged onChanged) {
         final Prefs prefs = Prefs.get(ctx);
-        String emailLabel = prefs.getEmail().isEmpty() ? "(غير مضبوط)" : prefs.getEmail();
+        String emailLabel = prefs.getEmail().isEmpty()
+                ? "(غير مضبوط)"
+                : prefs.getEmail() + " [#" + prefs.getTokenPrefix() + "]";
+        String clockState = !prefs.isClockEnabled()
+                ? "متوقفة"
+                : (FloatingClockService.isOverlayActive() ? "مفعلة ✓" : "محجوبة! (" + FloatingClockService.getLastStatus() + ")");
         String[] items = {
                 "بريد الربط (LAN Token): " + emailLabel,
-                "الساعة العائمة أعلى اليمين: " + (prefs.isClockEnabled() ? "مفعلة" : "متوقفة"),
+                "الساعة العائمة أعلى اليمين: " + clockState,
                 "صيغة الساعة: " + (prefs.isClock24h() ? "24 ساعة" : "12 ساعة"),
+                "مؤشر الماوس العائم: " + (FloatingCursorService.isActive() ? "ظاهر" : "مخفي"),
                 "استقبال ريموت الهاتف (LAN): " + (prefs.isLanEnabled() ? "مفعل (" + NetUtil.getLocalIpv4() + ":47992)" : "متوقف"),
                 "المظهر: " + (prefs.isDarkTheme() ? "داكن (TV Dark)" : "فاتح (Light)"),
-                "تفعيل خدمة إمكانية الوصول (للرجوع/الرئيسية): " + (RemoteAccessibilityService.isRunning() ? "مفعلة" : "غير مفعلة"),
-                "حجب وتجميد اللانشر الأصلي والنظام",
+                "خدمة إمكانية الوصول (رجوع/رئيسية/لمس): " + (RemoteAccessibilityService.isRunning() ? "مفعلة ✓" : "غير مفعلة"),
+                "إدارة التطبيقات (حذف/تثبيت/تجميد)",
+                "حجب وتجميد اللانشر الأصلي (اختياري)",
                 "تثبيت التطبيقات الأساسية (F-Droid Classic)",
+                "فحص تحديث Asser Launcher (GitHub)",
                 "إظهار جميع التطبيقات المخفية",
                 "عرض سجل التشخيص (" + DiagnosticLogger.count() + " سطر)"
         };
@@ -427,15 +461,14 @@ public final class Dialogs {
                         if (which == 0) {
                             showEmailDialog(ctx, onChanged);
                         } else if (which == 1) {
+                            if (prefs.isClockEnabled() && !FloatingClockService.isOverlayActive()) {
+                                FloatingClockService.openOverlaySettings(ctx);
+                                return;
+                            }
                             boolean next = !prefs.isClockEnabled();
                             prefs.setClockEnabled(next);
-                            if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(ctx)) {
-                                Toast.makeText(ctx, "يرجى منح صلاحية الظهور فوق التطبيقات.", Toast.LENGTH_LONG).show();
-                                try {
-                                    Intent pi = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.getPackageName()));
-                                    ctx.startActivity(pi);
-                                } catch (Exception ignored) {
-                                }
+                            if (next && !FloatingClockService.canDrawOverlay(ctx)) {
+                                showOverlayBlockedPrompt(ctx, "يجب السماح بالظهور فوق التطبيقات");
                             }
                             FloatingClockService.startOrStop(ctx, next);
                             onChanged.onChanged();
@@ -446,14 +479,17 @@ public final class Dialogs {
                             ctx.sendBroadcast(refresh);
                             onChanged.onChanged();
                         } else if (which == 3) {
+                            FloatingCursorService.setEnabled(ctx, !FloatingCursorService.isActive());
+                            onChanged.onChanged();
+                        } else if (which == 4) {
                             boolean next = !prefs.isLanEnabled();
                             prefs.setLanEnabled(next);
                             LanReceiverService.startOrStop(ctx, next);
                             onChanged.onChanged();
-                        } else if (which == 4) {
+                        } else if (which == 5) {
                             prefs.setDarkTheme(!prefs.isDarkTheme());
                             onChanged.onChanged();
-                        } else if (which == 5) {
+                        } else if (which == 6) {
                             try {
                                 Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
                                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -461,15 +497,19 @@ public final class Dialogs {
                             } catch (Exception e) {
                                 Toast.makeText(ctx, "تعذر فتح إعدادات إمكانية الوصول.", Toast.LENGTH_SHORT).show();
                             }
-                        } else if (which == 6) {
-                            showStockFreezeDialog(ctx);
                         } else if (which == 7) {
-                            showEssentialBootstrapPrompt(ctx, store, false);
+                            AppManagerDialog.show(ctx, onChanged);
                         } else if (which == 8) {
+                            showStockFreezeDialog(ctx);
+                        } else if (which == 9) {
+                            showEssentialBootstrapPrompt(ctx, store, false);
+                        } else if (which == 10) {
+                            checkForUpdate(ctx, store);
+                        } else if (which == 11) {
                             prefs.clearHidden();
                             Toast.makeText(ctx, "تم إظهار جميع التطبيقات.", Toast.LENGTH_SHORT).show();
                             onChanged.onChanged();
-                        } else if (which == 9) {
+                        } else if (which == 12) {
                             showLogDialog(ctx);
                         }
                     }
@@ -504,8 +544,8 @@ public final class Dialogs {
                     public void onClick(DialogInterface dialog, int which) {
                         String email = input.getText().toString().trim();
                         prefs.setEmail(email);
-                        DiagnosticLogger.log("AUTH", "Updated LAN account email (token len=" + prefs.getToken().length() + ")");
-                        Toast.makeText(ctx, "تم الحفظ وتحديث مفتاح الحماية.", Toast.LENGTH_SHORT).show();
+                        DiagnosticLogger.log("AUTH", "Updated LAN account email (prefix=#" + prefs.getTokenPrefix() + ")");
+                        Toast.makeText(ctx, "تم الحفظ | بصمة المفتاح: #" + prefs.getTokenPrefix(), Toast.LENGTH_LONG).show();
                         onChanged.onChanged();
                     }
                 })

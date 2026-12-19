@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -73,30 +75,36 @@ public final class InstallerHelper {
         return false;
     }
 
-    public static void launchSystemInstaller(Context ctx, File apkFile) {
+    public static void launchSystemInstaller(final Context ctx, final File apkFile) {
         if (apkFile == null || !apkFile.exists()) {
             DiagnosticLogger.log("INSTALL", "APK file missing for installer");
             return;
         }
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            Uri uri;
-            if (Build.VERSION.SDK_INT >= 24) {
-                uri = ApkFileProvider.uriForFile(apkFile);
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } else {
-                // Ensure world-readable on API 19-23 when stored inside internal cache
-                //noinspection ResultOfMethodCallIgnored
-                apkFile.setReadable(true, false);
-                uri = Uri.fromFile(apkFile);
+        final Context appCtx = ctx.getApplicationContext();
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    Uri uri;
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        uri = ApkFileProvider.uriForFile(apkFile);
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } else {
+                        // Ensure world-readable on API 19-23 when stored inside internal cache
+                        //noinspection ResultOfMethodCallIgnored
+                        apkFile.setReadable(true, false);
+                        uri = Uri.fromFile(apkFile);
+                    }
+                    intent.setDataAndType(uri, APK_MIME);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    appCtx.startActivity(intent);
+                    DiagnosticLogger.log("INSTALL", "Opened system installer for " + apkFile.getName());
+                } catch (Exception e) {
+                    DiagnosticLogger.log("INSTALL", "Failed to open installer: " + e.getMessage());
+                }
             }
-            intent.setDataAndType(uri, APK_MIME);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-            DiagnosticLogger.log("INSTALL", "Opened system installer for " + apkFile.getName());
-        } catch (Exception e) {
-            DiagnosticLogger.log("INSTALL", "Failed to open installer: " + e.getMessage());
-        }
+        });
     }
 
     public static void installApk(Context ctx, File apkFile, boolean allowRoot) {

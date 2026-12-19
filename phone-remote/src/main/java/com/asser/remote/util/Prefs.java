@@ -13,6 +13,7 @@ public final class Prefs {
     private static final String KEY_LAST_IP = "last_tv_ip";
     private static final String KEY_LAST_NAME = "last_tv_name";
     private static final String KEY_DARK = "dark_theme";
+    private static final String KEY_MOUSE_SENS = "mouse_sensitivity";
 
     private final SharedPreferences sp;
     private volatile String email;
@@ -20,6 +21,7 @@ public final class Prefs {
     private volatile String lastIp;
     private volatile String lastName;
     private volatile boolean darkTheme;
+    private volatile int mouseSensitivity;
 
     private static volatile Prefs instance;
 
@@ -41,6 +43,7 @@ public final class Prefs {
         lastIp = sp.getString(KEY_LAST_IP, "");
         lastName = sp.getString(KEY_LAST_NAME, "");
         darkTheme = sp.getBoolean(KEY_DARK, true);
+        mouseSensitivity = sp.getInt(KEY_MOUSE_SENS, 15);
     }
 
     public String getEmail() {
@@ -49,6 +52,24 @@ public final class Prefs {
 
     public String getToken() {
         return token;
+    }
+
+    public String getTokenPrefix() {
+        String t = token;
+        if (t == null || t.isEmpty()) {
+            return "(empty)";
+        }
+        return t.length() > 8 ? t.substring(0, 8) : t;
+    }
+
+    public int getMouseSensitivity() {
+        return mouseSensitivity;
+    }
+
+    public void setMouseSensitivity(int val) {
+        int clamped = Math.max(5, Math.min(40, val));
+        mouseSensitivity = clamped;
+        sp.edit().putInt(KEY_MOUSE_SENS, clamped).apply();
     }
 
     public void setEmail(String newEmail) {

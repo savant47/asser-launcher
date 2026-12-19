@@ -17,9 +17,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -79,6 +82,12 @@ public final class LauncherActivity extends Activity {
 
     private BroadcastReceiver lanStatusReceiver;
     private BroadcastReceiver pkgReceiver;
+    private BroadcastReceiver remoteKeyReceiver;
+    private BroadcastReceiver clockErrorReceiver;
+    private BroadcastReceiver authErrorReceiver;
+    private boolean clockPromptShownThisSession = false;
+    private static final int NUM_COLUMNS = 5;
+    private static final long UPDATE_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -111,6 +120,42 @@ public final class LauncherActivity extends Activity {
                 }
             }, 900L);
         }
+
+        scheduleAutoUpdateCheck();
+    }
+
+    private void scheduleAutoUpdateCheck() {
+        long now = System.currentTimeMillis();
+        if (now - prefs.getLastUpdateCheckMs() < UPDATE_CHECK_INTERVAL_MS) {
+            return;
+        }
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) {
+                    return;
+                }
+                prefs.setLastUpdateCheckMs(System.currentTimeMillis());
+                store.checkSelfUpdate(new GitHubAppStore.UpdateCallback() {
+                    @Override
+                    public void onUpdateAvailable(String latestTag, String apkUrl) {
+                        if (!isFinishing()) {
+                            Dialogs.showUpdateAvailableDialog(LauncherActivity.this, store, latestTag, apkUrl);
+                        }
+                    }
+
+                    @Override
+                    public void onUpToDate(String currentVersion) {
+                        DiagnosticLogger.log("UPDATE", "Up to date v" + currentVersion);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        // Silent background auto-check error
+                    }
+                });
+            }
+        }, 4000L);
     }
 
     private void buildUi() {
@@ -207,9 +252,9 @@ public final class LauncherActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        // Virtualized App GridView
+        // Virtualized App GridView with deterministic RTL D-pad horizontal navigation for KitKat 4.4.4
         gridView = new GridView(this);
-        gridView.setNumColumns(5);
+        gridView.setNumColumns(NUM_COLUMNS);
         gridView.setHorizontalSpacing(Math.round(12f * d));
         gridView.setVerticalSpacing(Math.round(12f * d));
         gridView.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
@@ -217,6 +262,15 @@ public final class LauncherActivity extends Activity {
         gridView.setSelector(android.R.color.transparent);
         gridView.setCacheColorHint(Color.TRANSPARENT);
         gridView.setFocusable(true);
+        gridView.setOnKeyListener(new View.OnKeyListener() {
+            @Override
+            public boolean onKey(View v, int keyCode, KeyEvent event) {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                    return false;
+                }
+                return handleGridDpad(keyCode);
+            }
+        });
 
         adapter = new AppGridAdapter(this, iconCache);
         gridView.setAdapter(adapter);
@@ -290,6 +344,65 @@ public final class LauncherActivity extends Activity {
         adapter.setDarkTheme(dark);
     }
 
+    private boolean isLayoutRtl() {
+        if (Build.VERSION.SDK_INT >= 17) {
+            if (gridView != null && gridView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
+                return true;
+            }
+            return TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == View.LAYOUT_DIRECTION_RTL;
+        }
+        return false;
+    }
+
+    private boolean handleGridDpad(int keyCode) {
+        int count = adapter.getCount();
+        if (count <= 0) {
+            return false;
+        }
+        int pos = gridView.getSelectedItemPosition();
+        if (pos == AdapterView.INVALID_POSITION) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                gridView.setSelection(0);
+                return true;
+            }
+            return false;
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            // In RTL GridView, column 0 is rendered on the visual RIGHT:
+            // visual LEFT advances index (+1), visual RIGHT steps back (-1).
+            boolean rtl = isLayoutRtl();
+            int delta = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) ? (rtl ? 1 : -1) : (rtl ? -1 : 1);
+            int rowStart = (pos / NUM_COLUMNS) * NUM_COLUMNS;
+            int rowEnd = Math.min(count - 1, rowStart + NUM_COLUMNS - 1);
+            int target = pos + delta;
+            if (target < rowStart) {
+                target = rowStart;
+            } else if (target > rowEnd) {
+                target = rowEnd;
+            }
+            if (target != pos) {
+                gridView.setSelection(target);
+            }
+            return true;
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP && pos < NUM_COLUMNS) {
+            btnStore.requestFocus();
+            return true;
+        }
+
+        return false;
+    }
+
+    public void handleRemoteScroll(float dy) {
+        if (gridView != null) {
+            int px = Math.round(dy * getResources().getDisplayMetrics().density * 2.5f);
+            gridView.smoothScrollBy(px, 120);
+        }
+    }
+
     private void registerReceivers() {
         lanStatusReceiver = new BroadcastReceiver() {
             @Override
@@ -318,6 +431,64 @@ public final class LauncherActivity extends Activity {
             registerReceiver(pkgReceiver, pf, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(pkgReceiver, pf);
+        }
+
+        remoteKeyReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                int kc = intent.getIntExtra(RemoteKeyDispatcher.EXTRA_KEYCODE, KeyEvent.KEYCODE_UNKNOWN);
+                if (kc == KeyEvent.KEYCODE_UNKNOWN) {
+                    return;
+                }
+                if (gridView.hasFocus() && handleGridDpad(kc)) {
+                    return;
+                }
+                long now = SystemClock.uptimeMillis();
+                dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, kc, 0));
+                dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, kc, 0));
+            }
+        };
+        IntentFilter rf = new IntentFilter(RemoteKeyDispatcher.ACTION_REMOTE_KEY);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(remoteKeyReceiver, rf, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(remoteKeyReceiver, rf);
+        }
+
+        clockErrorReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String err = intent.getStringExtra("error");
+                if (!clockPromptShownThisSession && !isFinishing()) {
+                    clockPromptShownThisSession = true;
+                    Dialogs.showOverlayBlockedPrompt(LauncherActivity.this, err != null ? err : "Permission denied");
+                }
+            }
+        };
+        IntentFilter cf = new IntentFilter(FloatingClockService.ACTION_CLOCK_ERROR);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(clockErrorReceiver, cf, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(clockErrorReceiver, cf);
+        }
+
+        authErrorReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String reason = intent.getStringExtra("reason");
+                String fromIp = intent.getStringExtra("fromIp");
+                Toast.makeText(
+                        LauncherActivity.this,
+                        "رفض اتصال هاتف (" + (fromIp != null ? fromIp : "?") + "): " + (reason != null ? reason : "Token mismatch"),
+                        Toast.LENGTH_SHORT
+                ).show();
+            }
+        };
+        IntentFilter af = new IntentFilter(LanReceiverService.ACTION_AUTH_ERROR);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(authErrorReceiver, af, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(authErrorReceiver, af);
         }
     }
 
@@ -513,6 +684,24 @@ public final class LauncherActivity extends Activity {
         if (pkgReceiver != null) {
             try {
                 unregisterReceiver(pkgReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (remoteKeyReceiver != null) {
+            try {
+                unregisterReceiver(remoteKeyReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (clockErrorReceiver != null) {
+            try {
+                unregisterReceiver(clockErrorReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (authErrorReceiver != null) {
+            try {
+                unregisterReceiver(authErrorReceiver);
             } catch (Exception ignored) {
             }
         }

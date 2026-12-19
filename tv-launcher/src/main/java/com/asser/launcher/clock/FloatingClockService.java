@@ -1,5 +1,6 @@
 package com.asser.launcher.clock;
 
+import android.app.AppOpsManager;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -8,9 +9,11 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -20,6 +23,7 @@ import com.asser.launcher.R;
 import com.asser.launcher.util.DiagnosticLogger;
 import com.asser.launcher.util.Prefs;
 
+import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -27,14 +31,70 @@ import java.util.Locale;
 /**
  * Permanent ultra-light top-right floating clock overlay (<2MB RAM).
  * Updates strictly once per minute via ACTION_TIME_TICK (zero polling).
+ * Includes KitKat AppOps check and overlay window-type fallbacks for CVTE_MSD338 ROMs.
  */
 public final class FloatingClockService extends Service {
     public static final String ACTION_REFRESH = "com.asser.launcher.ACTION_CLOCK_REFRESH";
+    public static final String ACTION_CLOCK_ERROR = "com.asser.launcher.ACTION_CLOCK_ERROR";
+    private static final int OP_SYSTEM_ALERT_WINDOW = 24;
+
+    private static volatile boolean overlayActive = false;
+    private static volatile String lastStatus = "idle";
+    private static volatile boolean overlayBlocked = false;
 
     private WindowManager windowManager;
     private TextView clockView;
     private boolean viewAdded = false;
     private BroadcastReceiver tickReceiver;
+
+    public static boolean isOverlayActive() {
+        return overlayActive;
+    }
+
+    public static boolean isOverlayBlocked() {
+        return overlayBlocked;
+    }
+
+    public static String getLastStatus() {
+        return lastStatus;
+    }
+
+    public static boolean canDrawOverlay(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return Settings.canDrawOverlays(ctx);
+        }
+        // Check KitKat (API 19-22) AppOpsManager OP_SYSTEM_ALERT_WINDOW via reflection
+        try {
+            AppOpsManager ops = (AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+            if (ops != null) {
+                Method m = AppOpsManager.class.getMethod("checkOpNoThrow", int.class, int.class, String.class);
+                Object res = m.invoke(ops, OP_SYSTEM_ALERT_WINDOW, android.os.Process.myUid(), ctx.getPackageName());
+                if (res instanceof Integer) {
+                    int mode = (Integer) res;
+                    DiagnosticLogger.log("CLOCK", "AppOps OP_SYSTEM_ALERT_WINDOW mode=" + mode);
+                    return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT;
+                }
+            }
+        } catch (Exception e) {
+            DiagnosticLogger.log("CLOCK", "AppOps check unavailable: " + e.getMessage());
+        }
+        return true;
+    }
+
+    public static void openOverlaySettings(Context ctx) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.getPackageName()));
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            DiagnosticLogger.log("CLOCK", "openOverlaySettings failed: " + e.getMessage());
+        }
+    }
 
     public static void startOrStop(Context ctx, boolean enable) {
         Intent intent = new Intent(ctx, FloatingClockService.class);
@@ -42,7 +102,8 @@ public final class FloatingClockService extends Service {
             try {
                 ctx.startService(intent);
             } catch (Exception e) {
-                DiagnosticLogger.log("CLOCK", "startService failed: " + e.getMessage());
+                lastStatus = "startService failed: " + e.getMessage();
+                DiagnosticLogger.log("CLOCK", lastStatus);
             }
         } else {
             try {
@@ -63,7 +124,7 @@ public final class FloatingClockService extends Service {
         setupOverlay();
         registerTickReceiver();
         updateTimeText();
-        DiagnosticLogger.log("CLOCK", "FloatingClockService started");
+        DiagnosticLogger.log("CLOCK", "FloatingClockService created (active=" + viewAdded + ", status=" + lastStatus + ")");
     }
 
     @Override
@@ -83,55 +144,95 @@ public final class FloatingClockService extends Service {
         if (windowManager == null || viewAdded) {
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            DiagnosticLogger.log("CLOCK", "Overlay permission missing (API 23+)");
-            return;
+        boolean allowed = canDrawOverlay(this);
+        if (!allowed) {
+            overlayBlocked = true;
+            overlayActive = false;
+            lastStatus = "overlay_permission_blocked";
+            DiagnosticLogger.log("CLOCK", "Blocked by overlay permission / AppOps (SDK " + Build.VERSION.SDK_INT + ")");
+            broadcastError(lastStatus);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                return;
+            }
+            // On KitKat AppOps may report ignored even for system-trusted or TYPE_TOAST; still try fallback below.
         }
 
-        float density = getResources().getDisplayMetrics().density;
-        int padH = Math.round(12f * density);
-        int padV = Math.round(5f * density);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float density = dm.density;
+        int padH = Math.round(14f * density);
+        int padV = Math.round(6f * density);
 
         TextView tv = new TextView(this);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(padH, padV, padH, padV);
         tv.setBackgroundResource(R.drawable.clock_pill_bg);
         tv.setIncludeFontPadding(false);
         tv.setSingleLine(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            tv.setElevation(8f * density);
+        }
 
-        int overlayType;
+        int[] candidateTypes;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+            candidateTypes = new int[]{WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY};
         } else {
             //noinspection deprecation
-            overlayType = WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY;
+            candidateTypes = new int[]{
+                    WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY,
+                    WindowManager.LayoutParams.TYPE_PHONE,
+                    WindowManager.LayoutParams.TYPE_TOAST
+            };
         }
 
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
 
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayType,
-                flags,
-                PixelFormat.TRANSLUCENT
-        );
-        // Strictly pinned to TOP-RIGHT regardless of RTL layout direction
-        params.gravity = Gravity.TOP | Gravity.RIGHT;
-        params.x = Math.round(14f * density);
-        params.y = Math.round(12f * density);
+        StringBuilder errs = new StringBuilder();
+        for (int overlayType : candidateTypes) {
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayType,
+                    flags,
+                    PixelFormat.TRANSLUCENT
+            );
+            // Strictly pinned to TOP-RIGHT with overscan-safe margins regardless of RTL
+            params.gravity = Gravity.TOP | Gravity.RIGHT;
+            params.x = Math.round(24f * density);
+            params.y = Math.round(20f * density);
 
-        try {
-            windowManager.addView(tv, params);
-            clockView = tv;
-            viewAdded = true;
-        } catch (Exception e) {
-            DiagnosticLogger.log("CLOCK", "addView failed: " + e.getMessage());
+            try {
+                windowManager.addView(tv, params);
+                clockView = tv;
+                viewAdded = true;
+                overlayActive = true;
+                overlayBlocked = false;
+                lastStatus = "ok_type_" + overlayType;
+                DiagnosticLogger.log("CLOCK", "addView OK type=" + overlayType
+                        + " pos=(TR " + params.x + "," + params.y + ")"
+                        + " screen=" + dm.widthPixels + "x" + dm.heightPixels);
+                return;
+            } catch (Exception e) {
+                errs.append("type ").append(overlayType).append(": ").append(e.getClass().getSimpleName())
+                        .append("(").append(e.getMessage()).append("); ");
+                DiagnosticLogger.log("CLOCK", "addView FAIL type=" + overlayType + " err=" + e.getMessage());
+            }
         }
+
+        overlayActive = false;
+        overlayBlocked = true;
+        lastStatus = errs.length() > 0 ? errs.toString() : "addView_failed";
+        broadcastError(lastStatus);
+    }
+
+    private void broadcastError(String msg) {
+        Intent i = new Intent(ACTION_CLOCK_ERROR);
+        i.setPackage(getPackageName());
+        i.putExtra("error", msg);
+        sendBroadcast(i);
     }
 
     private void registerTickReceiver() {
@@ -168,6 +269,7 @@ public final class FloatingClockService extends Service {
 
     @Override
     public void onDestroy() {
+        overlayActive = false;
         if (tickReceiver != null) {
             try {
                 unregisterReceiver(tickReceiver);

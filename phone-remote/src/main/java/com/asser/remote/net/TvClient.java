@@ -25,6 +25,27 @@ public final class TvClient {
         void onProgress(int percent, long sentKb, long totalKb);
     }
 
+    public static final class TvHttpException extends Exception {
+        public final int statusCode;
+        public final String serverError;
+        public final String tvTokenPrefix;
+
+        public TvHttpException(int statusCode, String serverError, String tvTokenPrefix) {
+            super(buildMessage(statusCode, serverError, tvTokenPrefix));
+            this.statusCode = statusCode;
+            this.serverError = serverError;
+            this.tvTokenPrefix = tvTokenPrefix;
+        }
+
+        private static String buildMessage(int code, String err, String tvPrefix) {
+            if (code == 403) {
+                String p = (tvPrefix != null && !tvPrefix.isEmpty()) ? " [TV #" + tvPrefix + "]" : "";
+                return "HTTP 403: بريد الربط غير مطابق للتلفاز" + p + (err != null && !err.isEmpty() ? " (" + err + ")" : "");
+            }
+            return "HTTP " + code + (err != null && !err.isEmpty() ? ": " + err : "");
+        }
+    }
+
     public static final class TvAppEntry {
         public final String label;
         public final String packageName;
@@ -79,10 +100,20 @@ public final class TvClient {
         return requestJson("POST", ip, "/cast", token, body.toString(), 5000);
     }
 
-    public static void sendDpad(String ip, String token, String key) throws Exception {
+    public static JSONObject sendDpad(String ip, String token, String key) throws Exception {
         JSONObject body = new JSONObject();
         body.put("key", key);
-        requestJson("POST", ip, "/dpad", token, body.toString(), 2500);
+        String resp = requestJson("POST", ip, "/dpad", token, body.toString(), 3000);
+        return new JSONObject(resp);
+    }
+
+    public static JSONObject sendPointer(String ip, String token, String action, float dx, float dy) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("action", action);
+        body.put("dx", Math.round(dx));
+        body.put("dy", Math.round(dy));
+        String resp = requestJson("POST", ip, "/pointer", token, body.toString(), 2500);
+        return new JSONObject(resp);
     }
 
     public static JSONObject toggleClock(String ip, String token) throws Exception {
@@ -135,7 +166,7 @@ public final class TvClient {
             in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
             String resp = readAll(in);
             if (code < 200 || code >= 300) {
-                throw new Exception("HTTP " + code + ": " + resp);
+                throw parseHttpError(code, resp);
             }
             DiagnosticLogger.log("PUSH", "Pushed " + apkName + " (" + (sent / 1024L) + "KB) -> " + ip);
             return new JSONObject(resp);
@@ -173,7 +204,7 @@ public final class TvClient {
             in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
             String resp = readAll(in);
             if (code < 200 || code >= 300) {
-                throw new Exception("HTTP " + code + " " + path + ": " + resp);
+                throw parseHttpError(code, resp);
             }
             return resp;
         } finally {
@@ -183,6 +214,20 @@ public final class TvClient {
                 conn.disconnect();
             }
         }
+    }
+
+    private static TvHttpException parseHttpError(int code, String resp) {
+        String err = resp;
+        String tvPrefix = "";
+        if (resp != null && resp.trim().startsWith("{")) {
+            try {
+                JSONObject o = new JSONObject(resp);
+                err = o.optString("error", resp);
+                tvPrefix = o.optString("tvTokenPrefix", "");
+            } catch (Exception ignored) {
+            }
+        }
+        return new TvHttpException(code, err, tvPrefix);
     }
 
     private static String readAll(InputStream in) throws Exception {
